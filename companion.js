@@ -1,6 +1,6 @@
 import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
-/* FateX Companion 0.6.4 | Foundry VTT 14 | FateX */
+/* FateX Scene Kit | Foundry VTT 14 | FateX */
 (() => {
   "use strict";
 
@@ -18,7 +18,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   let adv = "new";
 
   let stuntMode = "bonus";
-  const draft = {why:"", approach:"Хитро", action:"создаю преимущество", when:"", effect:""};
+  const draft = {why:"", approach:"Хитро", action:"создаю преимущество", when:"", effect:"", accessWhen:"", accessLimit:"", accessScope:""};
 
   const esc = v => String(v ?? "")
     .replace(/&/g, "&amp;")
@@ -1203,6 +1203,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   const sentencePart = s => String(s ?? "").trim().replace(/[.!?…]+$/u,"");
   const stuntText = () => {
     const why = sentencePart(draft.why) || "[особенность героя]";
+    if (stuntMode === "access") {
+      return `Поскольку ${why}, когда ${sentencePart(draft.accessWhen) || "[ситуация X]"}, я могу ${draft.approach.toLowerCase()} ${draft.action}, даже если ${sentencePart(draft.accessLimit) || "[обычное ограничение Y]"}; это позволяет мне ${sentencePart(draft.accessScope) || "[конкретный результат, за который можно бросить Z]"}. Бросок и его последствия обычные.`;
+    }
     if (stuntMode === "session") {
       return `Поскольку ${why}, раз за сессию я могу ${sentencePart(draft.effect) || "[особый эффект]"}.`;
     }
@@ -1268,33 +1271,49 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
 
   function stuntsBody() {
-    const bonus = stuntMode === "bonus";
+    const bonus = stuntMode === "bonus", access = stuntMode === "access";
     const option = (x, selected) => `<option value="${esc(x)}" ${x === selected ? "selected" : ""}>${esc(x)}</option>`;
     return `
-      <p><b>Трюк</b> — конкретная способность героя. Выбери один из двух базовых шаблонов Fate Accelerated.</p>
+      <p><b>Трюк</b> — конкретная способность героя. Два шаблона из Fate Accelerated и третий, дополнительный, по мотивам Fate Core.</p>
       ${stuntExampleSection()}
       <label>Шаблон
         <select data-field="stuntMode">
           <option value="bonus" ${bonus ? "selected" : ""}>+2 к конкретному действию</option>
-          <option value="session" ${bonus ? "" : "selected"}>Особый эффект раз за сессию</option>
+          <option value="session" ${stuntMode === "session" ? "selected" : ""}>Особый эффект раз за сессию</option>
+          <option value="access" ${access ? "selected" : ""}>Новое применение подхода (адаптация Core)</option>
         </select>
       </label>
       ${bonus
         ? panel("<b>Пример:</b> опытный репортёр получает +2, когда Хитро создаёт преимущество, беседуя со свидетелем, который боится огласки.")
+        : access ? panel("<b>Формула:</b> [особенность героя] → [ситуация X] → [подход + действие] несмотря на [ограничение Y] → [что можно попытаться сделать Z]. Не даёт +2 или автоуспеха.")
         : panel("<b>Раз за сессию</b> значит один раз за всю игровую сессию. Если условие выполнено и трюк обещает результат, этот результат наступает без броска. За то, чего трюк не обещает, действуют обычные правила.")}
       <label>Почему герой умеет это делать?
         <input data-stunt="why" maxlength="160" value="${esc(draft.why)}" placeholder="я опытный репортёр">
       </label>
-      ${bonus ? `
+      ${bonus || access ? `
         <label>Как действует герой?
           <select data-stunt="approach">${stuntApproaches.map(x=>option(x,draft.approach)).join("")}</select>
         </label>
-        <label>Какое действие получает бонус?
+        <label>${access ? "Какое действие становится возможным?" : "Какое действие получает бонус?"}
           <select data-stunt="action">${stuntActions.map(x=>option(x,draft.action)).join("")}</select>
         </label>
+        ${access ? `
+        <label>X. Когда срабатывает?
+          <input data-stunt="accessWhen" maxlength="160" value="${esc(draft.accessWhen)}" placeholder="вижу лицо собеседника сквозь стекло">
+        </label>
+        <label>Y. Какое ограничение снимает?
+          <input data-stunt="accessLimit" maxlength="160" value="${esc(draft.accessLimit)}" placeholder="не слышу ни слова">
+        </label>
+        <label>Z. Что именно позволяет попытаться сделать?
+          <input data-stunt="accessScope" maxlength="160" value="${esc(draft.accessScope)}" placeholder="разобрать короткий приказ по губам">
+        </label>
+        <details class="fxc-guide-more"><summary>Два примера нового применения</summary>
+          <p><b>Читаю по губам.</b> Когда вижу лицо через стекло, могу Аккуратно преодолеть препятствие «Я не слышу разговор», чтобы разобрать короткий приказ. Бросок всё ещё решает, разобрал ли я смысл.</p>
+          <p><b>Нити иллюзиониста.</b> Когда между мной и мелким механизмом есть решётка, могу Хитро преодолеть препятствие, действуя тонкой управляемой нитью. Это позволяет попытаться снять знакомую защёлку за решёткой, но не открывает любой замок. Подходит, только если такая способность есть в вашем сеттинге.</p>
+        </details>` : `
         <label>В какой именно ситуации?
           <input data-stunt="when" maxlength="160" value="${esc(draft.when)}" placeholder="свидетель боится огласки">
-        </label>` : `
+        </label>`}` : `
         <label>Что именно герой может сделать? Если нужно, допиши предел эффекта.
           <input data-stunt="effect" maxlength="240" value="${esc(draft.effect)}" placeholder="найти в портовом квартале знакомого, который укроет группу до утра">
         </label>`}
@@ -1309,6 +1328,55 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   }
 
 
+  const actionExamples = [
+    ["Преодоление", "Хочу решить проблему прямо сейчас", "Поднять заклинившие ворота и пройти. На успехе ты уже по ту сторону, а не получаешь бонус на потом."],
+    ["Создание преимущества", "Хочу улучшить положение для следующего действия", "Подпереть ворота клином и создать «Проход не закроется». Клин помогает группе; перебежка под обстрелом, если она рискованна, остаётся отдельной задачей."],
+    ["Атака", "Хочу нанести противнику вред", "Ударить стражника, чтобы вывести его из конфликта. На попадании считаем сдвиги: стражник решает, чем поглотить вред."],
+    ["Защита", "Мешаю чужому действию прямо сейчас", "Подставить щит, когда стражник уже замахнулся. Если поднять щит заранее, чтобы прикрыть отход группы позже, это создание преимущества, а не защита."],
+  ];
+
+  function actionQuickCompare() {
+    return `<div class="fxc-guide-compare">${actionExamples.map(([name,goal,example])=>
+      `<details class="fxc-guide-more"><summary><b>${name}</b> · ${goal}</summary><p>${example}</p></details>`
+    ).join("")}</div>`;
+  }
+
+  function gmGuide() {
+    return `
+      ${panel("<b>Когда бросать:</b> исход неочевиден, а и успех, и неудача что-то меняют. Если герой открывает дверь своим ключом и его никто не торопит, пусть просто откроет.")}
+      <h3>Как разыграть сцену</h3>
+      <details class="fxc-guide-more"><summary><b>Испытание</b> · несколько разных задач</summary>
+        <p>Одна трудная цель, но её нельзя честно решить одним броском. Раздели на разные задачи, а не заставляй трижды бросать за одно и то же.</p>
+        <ul><li><b>Горит трактир:</b> найти людей в дыму, расчистить проход, вывести раненого. Спасённый человек не перестаёт быть спасённым, если здание выгорело.</li>
+        <li><b>Речная переправа:</b> исправить сломавшийся ворот, удержать паром у причала, перевести перепуганных лошадей. Неудача с лошадьми не отменяет починку ворота.</li>
+        <li><b>Поддельные бумаги:</b> достать образец печати, изготовить документ, провести его через канцелярию. У каждого шага своё препятствие.</li></ul>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Состязание</b> · кто первым возьмёт цель</summary>
+        <p>Стороны соревнуются за результат и не пытаются вывести друг друга из строя. Разыгрывай раунды состязания, а не обмен уроном.</p>
+        <ul><li><b>Погоня:</b> беглец хочет первым добраться до лодки, герои хотят отрезать ему путь.</li>
+        <li><b>Совет гильдии:</b> два кандидата борются за подряд. По очереди убеждают совет; цель — получить голоса, а не сломить оппонента.</li>
+        <li><b>Две экспедиции:</b> кто первым найдёт вход в затопленный храм до прилива.</li></ul>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Конфликт</b> · стороны пытаются причинить вред</summary>
+        <p>Участники могут и хотят вывести противника из строя. Здесь работают атака, защита, стресс, последствия и уступка.</p>
+        <ul><li><b>На мосту:</b> наёмники пытаются ранить героев, герои отбиваются и хотят вывести нападающих из строя.</li>
+        <li><b>Допрос:</b> обе стороны давят на уязвимости друг друга, и возможен ментальный вред. Если они лишь спорят, чтобы убедить судью, это состязание.</li>
+        <li><b>Погоня превращается в конфликт:</b> беглец бросает попытку добежать до лодки и вступает в схватку, чтобы вырубить преследователя.</li></ul>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Успех ценой</b> · что именно герой теряет</summary>
+        <p>На ничьей при <b>преодолении</b> цель достигнута небольшой ценой. При провале можно оставить неудачу или предложить достичь цели серьёзной ценой. Цена не должна отменять результат.</p>
+        <ul><li><b>Время:</b> дверь открылась, но слишком медленно. Караульный уже сворачивает к коридору.</li>
+        <li><b>Ресурс:</b> тайник вскрыт без шума, но отмычка сломалась. Этой связкой больше не открыть следующий замок.</li>
+        <li><b>Серьёзная цена:</b> письма из сейфа добыты, но при взломе сработала тревога. Уйти незамеченными уже не получится.</li>
+        <li><b>Не цена:</b> «Сейф открыт, но письма недоступны», если целью броска были именно письма. Это неудача или другое препятствие, а не выданный успех.</li></ul>
+      </details>
+      <details class="fxc-guide-more"><summary>Если игрок не знает, какое действие выбрать</summary>
+        <p>Спроси: «Если бросок удастся, что станет правдой прямо сейчас?» Подход выбирайте после этого.</p>
+        ${actionQuickCompare()}
+      </details>
+      <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/challenges-contests-and-conflicts" target="_blank" rel="noopener noreferrer">Правила сцен Fate Accelerated</a> · <a href="https://fate-srd.com/fate-accelerated/four-actions" target="_blank" rel="noopener noreferrer">Четыре действия</a></p>`;
+  }
+
   function guideBody() {
     if (tab === "actions") {
       const a = actions[choice];
@@ -1319,9 +1387,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
       return `
         <p><b>Сначала скажи, чего хочешь и как действуешь.</b> Подход — <em>как</em>, действие — <em>зачем</em>. Если ничто не мешает, кубики не нужны.</p>
-        <details class="fxc-guide-more"><summary>Одно движение, разные цели</summary>
-          <p>Герой опрокидывает стол. Хочет добраться до выхода несмотря на погоню? Это может быть преодоление. Хочет перегородить путь и дать напарнику фору? Создание преимущества. Хочет ранить противника столом? Атака. Хочет прикрыться столом от чужого удара? Защита.</p>
-        </details>
+        ${actionQuickCompare()}
         <label>Действие</label>
         <select data-field="action">
           ${options(actions.map(a => a.name), choice)}
@@ -1375,14 +1441,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     if (tab === "stunts") return stuntsBody();
 
-    if (tab === "gm") {
-      return [
-        "Броски нужны там, где исход неочевиден, а цена значима.",
-        "Испытание — несколько задач; состязание — борьба за цель; конфликт — противоборство с вредом.",
-        "Цена успеха: время, ресурс, неудобное положение, новая угроза.",
-        "Навязывайте аспекты, когда это делает историю интереснее."
-      ].map(panel).join("");
-    }
+    if (tab === "gm") return gmGuide();
 
     return "";
   }
@@ -1437,7 +1496,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     guide.innerHTML = `
       <div class="fxc-head">
         <strong>
-          📖 FateX Companion · Справочник
+          📖 FateX Scene Kit · Справочник
         </strong>
         <button data-close="1">×</button>
       </div>
@@ -1500,7 +1559,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         adv = e.target.value;
       }
 
-      if (f === "stuntMode") stuntMode = e.target.value === "session" ? "session" : "bonus";
+      if (f === "stuntMode") stuntMode = ["bonus","session","access"].includes(e.target.value) ? e.target.value : "bonus";
       if (f) {
         renderGuide();
         if (f === "stuntMode") guide.querySelector('[data-field="stuntMode"]')?.focus({preventScroll:true});
@@ -1840,7 +1899,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.7 ready"
+      "FateX Scene Kit 0.6.8 ready"
     );
   }
 

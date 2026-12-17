@@ -358,3 +358,10 @@
 .fxc-portrait-slot { display: grid; gap: 4px; min-width: 0; justify-items: start; }
 .fxc-portrait-slot [data-portrait-drop]:hover { outline: 1px dashed #e7c78b; }
 #fxc-dock { flex-wrap: wrap; max-width: calc(100vw - 85px); }
+
+.fxc-guide-compare { display:grid; gap:4px; margin:7px 0 11px; }
+.fxc-guide .fxc-guide-more { margin:5px 0; }
+.fxc-guide .fxc-guide-more > summary { cursor:pointer; padding:6px; border:1px solid #8e7c56; border-radius:4px; background:#242c3a; color:#f8e9be; }
+.fxc-guide .fxc-guide-more > summary:focus-visible { outline:2px solid #ffe6a3; outline-offset:2px; }
+.fxc-guide .fxc-guide-more > ul { padding-inline-start:24px; }
+.fxc-guide .fxc-guide-more > ul > li { margin:5px 0; }
