@@ -63,6 +63,24 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     return `<button type="button" data-fxsa="${action}" ${id ? `data-id="${esc(id)}"` : ""} ${args} ${disabled ? "disabled" : ""}>${label}</button>`;
   }
   const visibilityIcon = hidden => '<i aria-hidden="true" class="fa-solid fa-eye'+(hidden ? "-slash" : "")+'"></i>';
+  const placementInfo = {
+    screen: {name:"К экрану", hint:"Не двигается вместе с картой. Каждый расставляет эти карточки у себя."},
+    map: {name:"К карте", hint:"Двигается вместе с картой. Место на карте общее для всех."}
+  };
+  const modeOf = row => row.map ? "map" : "screen";
+  function placementBadge(row) {
+    const mode=modeOf(row), info=placementInfo[mode];
+    return `<span class="fxsa-mode fxsa-mode-${mode}" title="${esc(info.hint)}">${info.name}</span>`;
+  }
+  function placementControls(row) {
+    const onMap=modeOf(row)==="map";
+    const attrs=(mode,active)=>`aria-pressed="${active}" title="${esc(placementInfo[mode].hint)}"`;
+    return `<div class="fxsa-placement-controls" role="group" aria-label="Привязка аспекта">
+      ${button("to-screen",placementInfo.screen.name,{id:row.id,args:attrs("screen",!onMap),disabled:inFlight||!onMap})}
+      ${button("to-map",placementInfo.map.name,{id:row.id,args:attrs("map",onMap),disabled:!mapReady()||inFlight||onMap})}
+      ${onMap ? button("to-map","Выбрать точку",{id:row.id,disabled:!mapReady()||inFlight}) : ""}
+    </div>`;
+  }
   function counters(row) {
     return `<div class="fxsa-counters">${Object.entries(labels).map(([pool,label])=>`<div class="fxsa-counter">
       <span>${label}</span>
@@ -129,7 +147,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       <div class="fxsa-tag-head" ${!row.map || isGM() ? 'data-fxsa-drag="tag"' : ""}>
         ${!row.map || isGM() ? '<span aria-hidden="true" class="fxsa-grip">⠿</span>' : ""}
         <div class="fxsa-text">${esc(row.text)}</div>
-      ${isGM() ? button("visibility",visibilityIcon(false),{id:row.id,args:'title="Скрыть для всех" aria-label="Скрыть для всех"',disabled:inFlight}) : ""}</div>${counters(row)}</article>`).join("");
+      ${isGM() ? button("visibility",visibilityIcon(false),{id:row.id,args:'title="Скрыть для всех" aria-label="Скрыть для всех"',disabled:inFlight}) : ""}</div>${placementBadge(row)}${counters(row)}</article>`).join("");
     for (const node of overlay.querySelectorAll(".fxsa-tag[data-mode=map]")) {
       mapTags.set(node.dataset.id, {node,map:rows.find(row=>row.id===node.dataset.id).map});
     }
@@ -244,8 +262,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function publishControls(doc, draft, live) {
     if (choosing?.id===draft.id && choosing.doc===doc && !live) {
       return [
-        button("publish-screen","На экране",{id:draft.id,disabled:!doc||inFlight,args:'title="Каждый двигает карточку только у себя"'}),
-        button("publish-map","На карте…",{id:draft.id,disabled:!mapReady()||inFlight,args:'title="Мастер выбирает общее место на карте"'}),
+        button("publish-screen","К экрану",{id:draft.id,disabled:!doc||inFlight,args:'title="Каждый двигает карточку только у себя"'}),
+        button("publish-map","К карте",{id:draft.id,disabled:!mapReady()||inFlight,args:'title="Мастер выбирает общее место на карте"'}),
         button("cancel-publish","Отмена")
       ].join("");
     }
@@ -272,14 +290,13 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     } else {
       const visible=isGM() ? rows : rows.filter(row=>!row.hidden);
       body.innerHTML=`<p class="fxsa-small">${doc ? esc(doc.name) : "Открой сцену в Foundry"}</p>
+        <p class="fxsa-small fxsa-mode-help"><b>К экрану:</b> остаётся на месте при движении карты. <b>К карте:</b> остаётся в выбранной точке карты у всех.</p>
         ${visible.map(row=>`<article class="fxsa-card ${row.hidden ? "fxsa-concealed" : ""}">
-          <div class="fxsa-status">${row.hidden ? "Скрыт для всех · " : ""}${row.map ? "На карте" : "На экране"}</div>
+          <div class="fxsa-status">${row.hidden ? "Скрыт для всех · " : ""}${placementBadge(row)}</div>
           <div class="fxsa-text">${esc(row.text)}</div>${counters(row)}
-          ${isGM() ? `<div class="fxsa-inline">
+          ${isGM() ? `${placementControls(row)}<div class="fxsa-inline">
             ${button("visibility",visibilityIcon(row.hidden)+(row.hidden ? " Показать всем" : " Скрыть"),{id:row.id,disabled:inFlight})}
             <details class="fxsa-extra"><summary>Ещё</summary><div class="fxsa-inline">
-              ${row.map ? button("to-screen","На экран",{id:row.id,disabled:inFlight}) : ""}
-              ${button("to-map",row.map ? "Переставить на карте" : "На карту",{id:row.id,disabled:!mapReady()||inFlight})}
               ${button("unpublish","В черновики",{id:row.id,disabled:inFlight})}
             </div></details></div>` : ""}</article>`).join("") || '<p class="fxsa-small">На сцене пока нет аспектов.</p>'}
         ${visible.some(x=>!x.map && !x.hidden) ? button("reset-screen","Сбросить мою раскладку") : ""}`;

@@ -135,3 +135,11 @@
 .fxsa-extra[open] { flex-basis:100%; }
 .fxsa-extra summary { cursor:pointer; padding:4px; }
 .fxsa-tag-head .fxsa-text { flex:1; }
+
+.fxsa-mode { display:inline-block; padding:2px 6px; border:1px solid currentColor; border-radius:4px; font-size:11px; line-height:1.2; }
+.fxsa-mode-screen { color:#b9daff; background:#162b43; }
+.fxsa-mode-map { color:#cbe9bf; background:#223724; }
+#fxsa-overlay .fxsa-mode { margin:0 0 5px; }
+.fxsa-placement-controls { display:flex; flex-wrap:wrap; gap:4px; margin:6px 0; }
+.fxsa-placement-controls button[aria-pressed=true]:disabled { opacity:1; color:#f8e6ab; background:#534625; border-color:#eed28a; }
+.fxsa-mode-help { line-height:1.4; }

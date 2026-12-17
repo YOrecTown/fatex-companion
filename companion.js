@@ -353,7 +353,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const sheet = canOpenSheet(a) ? '<button type="button" data-action="sheet">Лист</button>' : "";
     const name = esc(a.name);
     state.el.classList.toggle("fxc-collapsed", state.collapsed);
-    const header = `<header class="fxc-head" data-move="1">
+    const header = `<header class="fxc-head" data-move="1" title="Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку">
       <strong title="${name}">${name}</strong>
       ${state.collapsed ? "" : sheet}
       ${!state.collapsed && state.localCfg ? '<button type="button" data-action="reset-layout" title="Сбросить положение и размер у себя" aria-label="Сбросить положение и размер у себя">↺</button>' : ""}
@@ -771,7 +771,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     el.addEventListener("pointerdown", e => {
       if (
-        state.collapsed || e.button !== 0 ||
+        drag || e.button !== 0 || !e.isPrimary ||
         e.target.closest("button")
       ) return;
 
@@ -781,18 +781,20 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           ? "move"
           : null;
 
-      if (!mode) return;
+      if (!mode || (state.collapsed && mode === "resize")) return;
 
+      const handle = e.target.closest(mode === "move" ? "[data-move]" : "[data-resize]");
+      const bounds = el.getBoundingClientRect();
       drag = {
         mode,
         id: e.pointerId,
-        origin: { ...(state.localCfg ?? state.cfg) },
+        origin: { ...(state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
+        started: false,
         sx: e.clientX,
         sy: e.clientY
       };
 
-      el.setPointerCapture(e.pointerId);
-      e.preventDefault();
+      handle.setPointerCapture(e.pointerId);
     });
 
     el.addEventListener("pointermove", e => {
@@ -800,6 +802,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
       const dx = e.clientX - drag.sx;
       const dy = e.clientY - drag.sy;
+      if (!drag.started && Math.hypot(dx,dy) < 4) return;
+      drag.started = true;
+      e.preventDefault();
       const s = drag.origin;
 
       state.preview = drag.mode === "move"
@@ -855,6 +860,15 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       "pointercancel",
       e => finish(e, false)
     );
+
+    el.addEventListener("lostpointercapture", e => finish(e, false));
+    el.addEventListener("dblclick", e => {
+      if (e.button !== 0 || drag?.started || !e.target.closest("[data-move]") ||
+          e.target.closest("button,a,input,select,textarea")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setCollapsed(k,!state.collapsed);
+    });
 
     el.addEventListener("click", async e => {
       const control = e.target.closest(
@@ -1812,7 +1826,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Companion 0.6.5 ready"
+      "FateX Scene Kit 0.6.6 ready"
     );
   }
 
