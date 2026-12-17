@@ -51,7 +51,10 @@ jobs:
           zip -j module.zip \
             module.json \
             companion.js \
-            companion.css
+            companion.css \
+            scene-aspects.js \
+            scene-aspects.css \
+            window-layer.mjs
 
       - name: Публикация файлов
         env:

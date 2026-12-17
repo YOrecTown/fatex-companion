@@ -1,9 +1,13 @@
+import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
-/* FateX Companion 0.2.1 | Foundry VTT 14 | FateX */
+/* FateX Companion 0.6.4 | Foundry VTT 14 | FateX */
 (() => {
   "use strict";
 
   const NS = "fatex-companion", FLAG = "card";
+  const HIDDEN = "hiddenFromPlayers";
+  const concealTypes = new Set(["aspect", "consequence"]);
+  const mountedSheets = new Map();
   const cards = new Map();
   const MIN_W = 310, MIN_H = 240;
 
@@ -13,12 +17,8 @@
   let result = 2;
   let adv = "new";
 
-  const draft = {
-    why: "Я знаю остров",
-    approach: "Хитро",
-    action: "создаю преимущество",
-    when: "использую знания о местности"
-  };
+  let stuntMode = "bonus";
+  const draft = {why:"", approach:"Хитро", action:"создаю преимущество", when:"", effect:""};
 
   const esc = v => String(v ?? "")
     .replace(/&/g, "&amp;")
@@ -28,28 +28,199 @@
     .replace(/'/g, "&#39;");
 
   const plain = v => {
-    const e = document.createElement("div");
-    e.innerHTML = String(v ?? "");
-    return (e.textContent || "").trim();
+    const template = document.createElement("template");
+    template.innerHTML = String(v ?? "").replace(/<br\s*\/?\s*>|<\/(p|div|li)>/gi, "\n");
+    return (template.content.textContent || "").trim();
   };
 
-  const clamp = (n, a, b) =>
-    Math.max(a, Math.min(b, n));
-
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const concealed = item => concealTypes.has(item?.type) && item.getFlag?.(NS, HIDDEN) === true;
   const entries = (actor, type) =>
-    [...(actor?.items ?? [])].filter(i =>
-      i.type === type &&
-      i.system?.disabled !== true
-    );
+    [...(actor?.items ?? [])].filter(i => i.type === type &&
+      i.system?.disabled !== true && (game.user.isGM || !concealed(i)));
 
   const allowed = actor =>
     !!actor && (game.user.isGM || actor.isOwner);
 
-  const config = token =>
-    token.document.getFlag(NS, FLAG);
+  const canOpenSheet = actor => !!actor && (
+    allowed(actor) || actor.testUserPermission?.(game.user, "OBSERVER")
+  );
 
-  const key = token =>
-    `${canvas.scene.id}:${token.document.id}`;
+  const localKey = k => `${NS}:collapsed:${game.world.id}:${game.user.id}:${k}`;
+  function readCollapsed(k) {
+    try { return localStorage.getItem(localKey(k)) === "1"; }
+    catch { return false; }
+  }
+  function saveCollapsed(k, value) {
+    try {
+      if (value) localStorage.setItem(localKey(k), "1");
+      else localStorage.removeItem(localKey(k));
+    } catch { /* The in-memory state works without storage. */ }
+  }
+
+  const layoutKey = k => localKey(k).replace(":collapsed:", ":layout:");
+  function readPersonalLayout(k) {
+    try {
+      const layout = JSON.parse(localStorage.getItem(layoutKey(k)));
+      return layout?.layout === "overlay-v2" ? normalize(layout) : null;
+    } catch { return null; }
+  }
+  function savePersonalLayout(k, layout) {
+    try {
+      if (layout) localStorage.setItem(layoutKey(k), JSON.stringify(layout));
+      else localStorage.removeItem(layoutKey(k));
+    } catch { /* The in-memory layout works until reload. */ }
+  }
+
+  function visibilityButton(item) {
+    if (!game.user.isGM || !concealTypes.has(item.type)) return "";
+    const hidden = concealed(item);
+    const label = hidden ? "Показать игрокам" : "Скрыть от игроков";
+    return `<button type="button" class="fxc-visibility" data-action="visibility"
+      data-id="${esc(item.id)}" aria-pressed="${hidden}" title="${label}">${label}</button>`;
+  }
+
+  // This is a presentation filter. FateX item data still belongs to the underlying Foundry actor.
+  function maskSheet(root, doc) {
+    if (!root?.querySelectorAll) return;
+    if (doc?.documentName === "Actor") {
+      for (const row of root.querySelectorAll("[data-item-id]")) {
+        const item = doc.items.get(row.dataset.itemId);
+        if (item) row.classList.toggle("fxc-concealed", !game.user.isGM && concealed(item));
+      }
+    } else if (doc?.documentName === "Item") {
+      root.classList.toggle("fxc-private-item-sheet", !game.user.isGM && concealed(doc));
+    }
+  }
+
+  function onSheet(app, html) {
+    const doc = app.document ?? app.actor ?? app.item ?? app.object;
+    if (!["Actor", "Item"].includes(doc?.documentName)) return;
+    const root = html?.querySelectorAll ? html : html?.[0] ?? app.element;
+    if (!root?.querySelectorAll) return;
+    mountedSheets.set(app, root);
+    maskSheet(root, doc);
+  }
+
+  function refreshSheetMasks() {
+    for (const [app, root] of mountedSheets) {
+      if (!root.isConnected) { mountedSheets.delete(app); continue; }
+      maskSheet(root, app.document ?? app.actor ?? app.item ?? app.object);
+    }
+  }
+
+  const personalKeyPrefix = "actor:";
+  const personalActorIdsKey = () => `${NS}:actors-open:${game.world.id}:${game.user.id}`;
+  let personalActorIds = new Set();
+
+  const actorById = id => game.actors?.get?.(id);
+  function personalSource(id) {
+    const actor = actorById(id);
+    return actor?.type === "character" && canOpenSheet(actor)
+      ? {actor, cardKey:personalKeyPrefix + id} : null;
+  }
+
+  function loadOpenActors() {
+    try {
+      const ids = JSON.parse(localStorage.getItem(personalActorIdsKey())) ?? [];
+      personalActorIds = new Set(Array.isArray(ids) ? ids.filter(x => typeof x === "string") : []);
+    } catch { personalActorIds = new Set(); }
+  }
+
+  function saveOpenActors() {
+    try { localStorage.setItem(personalActorIdsKey(),JSON.stringify([...personalActorIds])); }
+    catch { /* Local choices still work without persistent storage. */ }
+  }
+
+  function openActorCard(id) {
+    const source = personalSource(id);
+    if (!source) return;
+    if (!personalActorIds.has(id)) { personalActorIds.add(id); saveOpenActors(); }
+    const s = cards.get(source.cardKey);
+    if (s) setCollapsed(source.cardKey,false);
+    else {
+      saveCollapsed(source.cardKey,false);
+      addCard(source);
+    }
+    renderCardMenu();
+  }
+
+  function closeActorCard(k) {
+    if (!k.startsWith(personalKeyPrefix)) return;
+    personalActorIds.delete(k.slice(personalKeyPrefix.length));
+    saveOpenActors();
+    cards.get(k)?.el.remove();
+    cards.delete(k);
+    renderCardMenu();
+  }
+
+  function actorMenu() {
+    const menu = document.getElementById("fxc-actor-menu");
+    if (!menu || menu.hidden) return;
+    const search = menu.querySelector("input").value.trim().toLocaleLowerCase();
+    const results = menu.querySelector("[data-actor-results]");
+    results.replaceChildren();
+    const candidates = Array.from(game.actors?.contents ?? [], a => personalSource(a.id))
+      .filter(Boolean)
+      .sort((a,b) => Number(allowed(b.actor))-Number(allowed(a.actor)) ||
+        a.actor.name.localeCompare(b.actor.name));
+    for (const {actor} of candidates) {
+      if (!actor.name.toLocaleLowerCase().includes(search)) continue;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.action = "open-actor";
+      button.dataset.actorId = actor.id;
+      button.textContent = actor.name + (allowed(actor) ? "" : " · просмотр");
+      results.append(button);
+    }
+    if (!results.childElementCount) results.textContent = search
+      ? "Нет совпадений." : "Нет доступных листов. Мастер может дать доступ к листу.";
+  }
+
+  const getPicker = () => globalThis.foundry?.applications?.apps?.FilePicker?.implementation ??
+    globalThis.foundry?.applications?.apps?.FilePicker ?? globalThis.FilePicker;
+  const canUploadPortrait = actor => allowed(actor) && (game.user.isGM || game.user.can?.("FILES_UPLOAD") === true)
+    && typeof getPicker()?.upload === "function";
+  const imageKinds = {
+    png: "image/png", jpg: "image/jpeg", webp: "image/webp", gif: "image/gif"
+  };
+  async function imageKind(file) {
+    const b = new Uint8Array(await file.slice(0,12).arrayBuffer());
+    const ascii = (i,n) => String.fromCharCode(...b.slice(i,i+n));
+    if (b[0]===137 && ascii(1,3)==="PNG" && b[4]===13 && b[5]===10 && b[6]===26 && b[7]===10) return "png";
+    if (b[0]===255 && b[1]===216 && b[2]===255) return "jpg";
+    if (ascii(0,4)==="RIFF" && ascii(8,4)==="WEBP") return "webp";
+    if (["GIF89a","GIF87a"].includes(ascii(0,6))) return "gif";
+    return "";
+  }
+  async function uploadPortrait(file, actor, resolveActor) {
+    if (!file || !canUploadPortrait(actor)) return;
+    if (file.size < 12 || file.size > 10 * 1024 * 1024) return ui.notifications.warn(
+      "Нужна картинка размером не больше 10 МБ.");
+    const kind = await imageKind(file);
+    if (!kind) return ui.notifications.warn("Поддерживаются PNG, JPG, WebP и GIF.");
+    const before = actor.img;
+    const live = resolveActor();
+    if (!canUploadPortrait(live) || live.uuid !== actor.uuid) return;
+    const world = game.world.id;
+    if (typeof world !== "string" || !/^[a-z0-9_-]+$/i.test(world)) return ui.notifications.warn("Не удалось определить папку мира.");
+    const nonce = globalThis.crypto?.randomUUID?.() ?? Date.now().toString(36) + Math.random().toString(36).slice(2);
+    const upload = new File([file], `fatex-portrait-${nonce}.${kind}`, {type:imageKinds[kind]});
+    const result = await getPicker().upload("data",`worlds/${world}`,upload,{}, {notify:false});
+    if (typeof result?.path !== "string" || !result.path || /^(?:data|javascript):/i.test(result.path)) {
+      throw new Error("Сервер не вернул путь загруженного портрета.");
+    }
+    const latest = resolveActor();
+    if (!canUploadPortrait(latest) || latest.uuid !== actor.uuid || latest.img !== before) {
+      return ui.notifications.warn("Лист или портрет изменился. Картинка загружена в папку мира, но портрет не заменён.");
+    }
+    await latest.update({img:result.path});
+  }
+
+
+  const config = token => token.document?.getFlag(NS, FLAG);
+
+  const key = token => token.cardKey ?? `${canvas.scene.id}:${token.document.id}`;
 
   const fail = err => {
     console.error("FateX Companion", err);
@@ -58,11 +229,10 @@
     );
   };
 
-  const sceneToken = k =>
-    canvas?.ready
-      ? canvas.tokens.placeables.find(
-          t => key(t) === k
-        )
+  const sceneToken = k => k.startsWith(personalKeyPrefix)
+    ? personalSource(k.slice(personalKeyPrefix.length))
+    : globalThis.canvas?.ready
+      ? canvas.tokens.placeables.find(t => key(t) === k && (game.user.isGM || !t.document.hidden))
       : null;
 
   function normalize(data) {
@@ -86,9 +256,19 @@
   }
 
   function position(state) {
-    const d = state.preview || state.cfg;
+    const d = state.preview ?? state.localCfg ?? state.cfg;
     const sw = innerWidth;
     const sh = innerHeight;
+
+    if (state.collapsed) {
+      const w = Math.min(290, Math.max(140, sw - 12));
+      Object.assign(state.el.style, {
+        left: clamp(d.x * sw, 0, Math.max(0, sw - w)) + "px",
+        top: clamp(d.y * sh, 0, Math.max(0, sh - 50)) + "px",
+        width: w + "px", height: "auto", transform: "none"
+      });
+      return;
+    }
 
     const w = Math.min(
       Math.max(MIN_W, d.w),
@@ -102,10 +282,10 @@
 
     Object.assign(state.el.style, {
       left: clamp(
-        d.x * sw, 0, Math.max(0, sw - 110)
+        d.x * sw, 0, Math.max(0, sw - w)
       ) + "px",
       top: clamp(
-        d.y * sh, 0, Math.max(0, sh - 50)
+        d.y * sh, 0, Math.max(0, sh - h)
       ) + "px",
       width: w + "px",
       height: h + "px",
@@ -113,268 +293,368 @@
     });
   }
 
-  const section = (title, html) =>
-    `<h3>${title}</h3>${html}`;
+  const section = (title, html, action = "") => action
+    ? `<div class="fxc-section-head"><h3>${title}</h3>${action}</div>${html}`
+    : `<h3>${title}</h3>${html}`;
+  const addButton = (type, label) =>
+    `<button type="button" class="fxc-add-item" data-action="add-item" data-type="${type}">+ ${label}</button>`;
+  const value = item => plain(item.system?.value);
+  const fields = {
+    aspect: ["value", "label"],
+    consequence: ["value", "label"],
+    skill: ["rank", "description"],
+    stunt: ["shortDescription", "description"],
+    extra: ["shortDescription", "description"]
+  };
+  const labels = {
+    value: "Текст", label: "Подпись", rank: "Ранг",
+    shortDescription: "Краткое описание", description: "Описание"
+  };
+  const integer = v => /^-?\d+$/.test(String(v).trim()) && Number.isSafeInteger(Number(v));
+  const fmt = t => esc(t).replace(/\r?\n/g, "<br>");
+  const editButton = (item, content, editable) => editable
+    ? `<button type="button" class="fxc-edit fxc-edit-button" data-action="edit"
+        data-id="${esc(item.id)}" title="Редактировать"><span class="fxc-entry-content">${content}</span></button>`
+    : `<div class="fxc-entry-text">${content}</div>`;
 
-  const value = item =>
-    plain(item.system?.value);
+  function itemRow(item, content, editable) {
+    return `<div class="fxc-visibility-row ${concealed(item) ? "fxc-marked-hidden" : ""}">
+      ${editButton(item, content, editable)}${visibilityButton(item)}
+    </div>`;
+  }
 
-  const generic = i => `
-    <div class="fxc-entry">
-      <b class="fxc-gold">${esc(i.name)}</b>
-      <span>${esc(value(i))}</span>
-    </div>
-  `;
+  function stressBoxes(item) {
+    // Use FateX's own prepared labels, extra boxes and disabled state when available.
+    try {
+      const cls = CONFIG.FateX?.itemClasses?.stress;
+      const prepared = cls?.prepareItemData?.(item.toObject(false), item);
+      if (prepared?.isDisabled) return [];
+      if (Array.isArray(prepared?.boxes)) return prepared.boxes.slice(0, 30);
+    } catch (err) {
+      console.debug("FateX Companion: stress fallback", err);
+    }
+    const size = Number(item.system?.size);
+    const bits = Number(item.system?.value);
+    if (!Number.isInteger(size) || size < 1 || size > 30 || !integer(bits) || bits < 0) return null;
+    return Array.from({length: size}, (_, n) => ({
+      label: Number(item.system.labelType) === 1 ? "1" :
+        Number(item.system.labelType) === 2 ? (String(item.system.customLabel ?? "").split(" ")[n] || n + 1) :
+          n + 1, isChecked: Boolean(bits & (1 << n))
+    }));
+  }
 
   function render(state, token) {
     const a = token.actor;
     if (!a) return;
+    const oldBody = state.el.querySelector(".fxc-body");
+    if (oldBody) state.scroll = oldBody.scrollTop;
+    const edit = allowed(a);
+    const gm = game.user.isGM;
+    const sheet = canOpenSheet(a) ? '<button type="button" data-action="sheet">Лист</button>' : "";
+    const name = esc(a.name);
+    state.el.classList.toggle("fxc-collapsed", state.collapsed);
+    const header = `<header class="fxc-head" data-move="1">
+      <strong title="${name}">${name}</strong>
+      ${state.collapsed ? "" : sheet}
+      ${!state.collapsed && state.localCfg ? '<button type="button" data-action="reset-layout" title="Сбросить положение и размер у себя" aria-label="Сбросить положение и размер у себя">↺</button>' : ""}
+      <button type="button" data-action="collapse" aria-expanded="${!state.collapsed}"
+        title="${state.collapsed ? "Развернуть у себя" : "Свернуть у себя"}">${state.collapsed ? "▣" : "−"}</button>
+      ${token.cardKey ? '<button type="button" data-action="close-personal" title="Закрыть только у себя" aria-label="Закрыть только у себя">×</button>' :
+        gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать карточку для всех">×</button>' : ""}
+    </header>`;
+    if (state.collapsed) { state.el.innerHTML = header; return; }
 
-    const previous =
-      state.el.querySelector(".fxc-body")
-        ?.scrollTop || 0;
-
-    const aspects = entries(a, "aspect")
-      .map(i => `
-        <div class="fxc-edit"
-             data-action="edit"
-             data-id="${esc(i.id)}"
-             title="Редактировать аспект">
-          ✦ ${esc(value(i) || i.name)}
-        </div>
-      `).join("") ||
+    const aspects = entries(a, "aspect").map(i => itemRow(i,
+      `✦ ${fmt(value(i) || i.system?.label || i.name)}`, edit)).join("") ||
       '<p class="fxc-muted">Аспектов нет</p>';
 
-    const consequences = entries(a, "consequence")
-      .map((i, n) => {
-        const label =
-          plain(i.system?.label) ||
-          (["Лёгкое", "Среднее", "Тяжёлое"][n] || i.name);
+    const consequences = entries(a, "consequence").map(i => {
+      const label = plain(i.system?.label) || i.name;
+      const active = Boolean(i.system?.active);
+      return `<div class="fxc-consequence">
+        ${edit ? `<button type="button" data-action="active" data-id="${esc(i.id)}"
+          aria-pressed="${active}" title="Переключить состояние">${active ? "☑" : "☐"}</button>`
+          : `<span aria-label="${active ? "Активно" : "Не активно"}">${active ? "☑" : "☐"}</span>`}
+        <div class="fxc-grow">${itemRow(i,
+          `<strong class="fxc-gold fxc-consequence-label">${esc(label)}</strong><span>${fmt(value(i) || "—")}</span>`, edit)}</div>
+      </div>`;
+    }).join("") || '<p class="fxc-muted">Последствий нет</p>';
 
-        return `
-          <div class="fxc-consequence">
-            <button data-action="active"
-                    data-id="${esc(i.id)}"
-                    title="Переключить состояние">
-              ${i.system?.active ? "☑" : "☐"}
-            </button>
-
-            <div class="fxc-grow fxc-edit"
-                 data-action="edit"
-                 data-id="${esc(i.id)}"
-                 title="Вписать текст последствия">
-
-              <strong class="fxc-gold">
-                ${esc(label)}
-              </strong>
-
-              <span>
-                ${esc(
-                  value(i) ||
-                  "Нажмите, чтобы вписать последствие"
-                )}
-              </span>
-            </div>
-          </div>
-        `;
-      }).join("") ||
-      '<p class="fxc-muted">Последствий нет</p>';
-
-    const stress = entries(a, "stress")
-      .map(i => {
-        const size = Number(i.system?.size);
-        const v = Number(i.system?.value);
-
-        if (
-          !Number.isInteger(size) ||
-          size < 1 || size > 30 ||
-          !Number.isInteger(v) || v < 0
-        ) {
-          return `
-            <div>
-              ${esc(i.name)}
-              <button data-action="sheet">
-                Изменить в листе
-              </button>
-            </div>
-          `;
-        }
-
-        const boxes = Array.from(
-          { length: size },
-          (_, n) => `
-            <button data-action="stress"
-                    data-id="${esc(i.id)}"
-                    data-box="${n}"
-                    class="${
-                      v & (1 << n)
-                        ? "fxc-used" : ""
-                    }">
-              ${n + 1}
-            </button>
-          `
-        ).join("");
-
-        return `
-          <p>${esc(i.name)}</p>
-          <div class="fxc-row">${boxes}</div>
-        `;
-      }).join("") ||
-      '<p class="fxc-muted">Шкал стресса нет</p>';
+    const stress = entries(a, "stress").map(i => {
+      const boxes = stressBoxes(i);
+      if (boxes === null) return `<div>${esc(i.name)} ${sheet}</div>`;
+      return `<div class="fxc-stress-track">
+        <p>${esc(i.name)}</p><div class="fxc-row">${boxes.map((b, n) => edit
+          ? `<button type="button" data-action="stress" data-id="${esc(i.id)}" data-box="${n}"
+               aria-pressed="${!!b.isChecked}" class="${b.isChecked ? "fxc-used" : ""}">${esc(b.label)}</button>`
+          : `<span class="fxc-read-box ${b.isChecked ? "fxc-used" : ""}">${b.isChecked ? "☑" : "☐"} ${esc(b.label)}</span>`
+        ).join("")}</div>
+      </div>`;
+    }).join("") || '<p class="fxc-muted">Шкал стресса нет</p>';
 
     const details = [
-      ["Навыки и подходы", "skill"],
-      ["Трюки", "stunt"],
-      ["Дополнения", "extra"]
+      ["Навыки и подходы", "skill"], ["Трюки", "stunt"], ["Дополнения", "extra"]
     ].map(([label, type]) => {
       const group = entries(a, type);
       if (!group.length) return "";
-
-      return `
-        <details data-section="${type}"
-                 ${state.open.has(type) ? "open" : ""}>
-          <summary>
-            ${label} (${group.length})
-          </summary>
-          ${group.map(generic).join("")}
-        </details>
-      `;
+      return `<details data-section="${type}" ${state.open.has(type) ? "open" : ""}>
+        <summary>${label} (${group.length})</summary>
+        ${group.map(i => itemRow(i,
+          `<b class="fxc-gold fxc-item-name">${esc(i.name)}</b><span class="fxc-item-description">${fmt(
+            type === "skill" ? i.system?.rank ?? "—" : plain(i.system?.shortDescription || i.system?.description)
+          )}</span>`, edit)).join("")}</details>`;
     }).join("");
 
-    const points = Number(
-      a.system?.fatepoints?.current
-    ) || 0;
-
-    const refresh =
-      a.system?.fatepoints?.refresh ?? "—";
-
-    state.el.innerHTML = `
-      <header class="fxc-head" data-move="1">
-        <strong>${esc(a.name)}</strong>
-
-        <button data-action="sheet">Лист</button>
-
-        ${
-          game.user.isGM
-            ? `<button data-action="remove"
-                       title="Убрать карточку для всех">
-                 ×
-               </button>`
-            : ""
-        }
-      </header>
-
-      <main class="fxc-body">
-        <div class="fxc-overview">
-          <img class="fxc-portrait"
-               src="${esc(
-                 a.img || "icons/svg/mystery-man.svg"
-               )}"
-               alt="Портрет">
-
-          <div class="fxc-grow">
-            ${section("Аспекты", aspects)}
-          </div>
+    const fate = a.system?.fatepoints;
+    state.el.innerHTML = `${header}<main class="fxc-body">
+      <div class="fxc-overview">
+        <div class="fxc-portrait-slot">
+          <img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
+            ${canUploadPortrait(a) ? 'data-portrait-drop title="Перетащите файл изображения сюда"' : ""}>
+          ${canUploadPortrait(a) ? '<button type="button" class="fxc-add-item fxc-portrait-select" data-action="pick-portrait" title="Выбрать файл с компьютера">Портрет…</button><input type="file" data-portrait-input hidden accept=".png,.jpg,.jpeg,.webp,.gif">' : ""}
         </div>
+        <div class="fxc-grow">${section("Аспекты", aspects, edit ? addButton("aspect", "Аспект") : "")}</div>
+      </div>
+      ${fate ? section("Очки судьбы", `<div class="fxc-row">
+        ${edit ? '<button type="button" data-action="fate" data-step="-1">−</button>' : ""}
+        <strong>${esc(fate.current ?? 0)}</strong>
+        ${edit ? '<button type="button" data-action="fate" data-step="1">+</button>' : ""}
+        ${edit ? `<button type="button" data-action="refresh">Обновление: ${esc(fate.refresh ?? "—")}</button>`
+          : `<span class="fxc-muted">Обновление: ${esc(fate.refresh ?? "—")}</span>`}
+      </div>`) : ""}
+      ${section("Стресс", gm && state.editStress ? stressEditor(a,state) : stress,
+        gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" ${state.stressDraft ? "disabled" : ""}>
+          ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}
+      ${section("Последствия", consequences, gm ? addButton("consequence", "Последствие") : "")}${details}
+      ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
+    </main>
+    <div class="fxc-grip" data-resize="1" title="Изменить размер у себя"></div>`;
 
-        ${section("Очки судьбы", `
-          <div class="fxc-row">
-            <button data-action="fate"
-                    data-step="-1">−</button>
-            <strong>${points}</strong>
-            <button data-action="fate"
-                    data-step="1">+</button>
-            <span class="fxc-muted">
-              Обновление: ${esc(refresh)}
-            </span>
-          </div>
-        `)}
-
-        ${section("Стресс", stress)}
-        ${section("Последствия", consequences)}
-
-        ${details}
-
-        <p class="fxc-muted fxc-small">
-          Нажмите на аспект или описание последствия,
-          чтобы изменить текст.
-          Галочка последствия переключается отдельно.
-        </p>
-      </main>
-
-      ${
-        game.user.isGM
-          ? `<div class="fxc-grip"
-                  data-resize="1"
-                  title="Изменить размер для всех">
-             </div>`
-          : ""
-      }
-    `;
-
-    state.el.querySelector(
-      ".fxc-body"
-    ).scrollTop = previous;
+    state.el.querySelector(".fxc-body").scrollTop = state.scroll || 0;
   }
 
-  // Новый редактор Foundry 14.
-  // Не использует браузерный prompt().
-  async function editItem(item) {
-    const before = value(item);
+  function stressSnapshot(item) {
+    return {
+      name: item.name, size: Number(item.system.size), value: Number(item.system.value),
+      labelType: Number(item.system.labelType ?? 0), customLabel: String(item.system.customLabel ?? ""),
+      automation: JSON.stringify(item.getFlag?.("fatex", "skillReferences") || [])
+    };
+  }
 
-    const result = await foundry.applications.api
-      .DialogV2.input({
-        window: {
-          title: `FateX — ${
-            item.type === "aspect"
-              ? "аспект"
-              : "последствие"
-          }: ${item.parent?.name || ""}`
-        },
+  const sameStress = (item, before) => item?.type === "stress" &&
+    JSON.stringify(stressSnapshot(item)) === JSON.stringify(before);
 
-        content: `
-          <label>Введите текст:</label>
+  function stressDraft(actor, item = null) {
+    if (!item) {
+      const names = new Set([...actor.items].filter(i => i.type === "stress").map(i => i.name));
+      let name = "Стресс";
+      for (let n = 2; names.has(name); n++) name = "Стресс " + n;
+      return {actorUuid: actor.uuid, id: null, name, cells: [{label:"1", checked:false}]};
+    }
+    const before = stressSnapshot(item);
+    const safeSize = Number.isSafeInteger(before.size) && before.size >= 1 && before.size <= 30;
+    const safeValue = Number.isSafeInteger(before.value) && before.value >= 0 && before.value < 2 ** 30;
+    const automations = JSON.parse(before.automation);
+    const renameOnly = !safeSize || !safeValue ||
+      (Array.isArray(automations) && automations.some(ref => ref && Number(ref.type) === 1)) ||
+      (safeValue && safeSize && before.value >= 2 ** before.size);
+    const labels = before.customLabel.split(" ");
+    const cells = safeSize ? Array.from({length:before.size}, (_, i) => ({
+      label: before.labelType === 1 ? "1" : before.labelType === 2 ? (labels[i] || String(i + 1)) : String(i + 1),
+      checked: Boolean(before.value & (1 << i))
+    })) : [];
+    return {actorUuid: actor.uuid, id: item.id, name: item.name, before, cells, renameOnly};
+  }
 
-          <textarea name="value"
-                    rows="5"
-                    style="
-                      width:100%;
-                      min-height:130px;
-                      resize:vertical;
-                    ">${esc(before)}</textarea>
-        `,
+  function stressEditor(actor, state) {
+    const list = [...actor.items].filter(i => i.type === "stress");
+    const d = state.stressDraft?.actorUuid === actor.uuid ? state.stressDraft : null;
+    const button = (action, label, attrs = "") =>
+      `<button type="button" data-action="${action}" ${attrs}>${label}</button>`;
+    return `<div class="fxc-stress-editor" aria-label="Редактор стресса">
+      <p class="fxc-small">Разделы — отдельные строки стресса. Меняй ячейки внутри нужного раздела.</p>
+      ${list.map(i => `<div class="fxc-stress-editor-track">
+        <strong>${esc(i.name)}</strong>${button("stress-open-track","Настроить",
+          `data-id="${esc(i.id)}" ${d ? "disabled" : ""}`)}</div>`).join("")}
+      ${d ? `<div class="fxc-stress-draft">
+        <label>Название раздела<input type="text" data-stress-input="name" value="${esc(d.name)}" maxlength="120"></label>
+        ${d.renameOnly ? '<p class="fxc-small">У этой шкалы есть автоматические или нестандартные ячейки. Здесь можно только переименовать её. Настрой ячейки через штатный лист.</p>' : `
+          <p>Подпись ячейки: число или короткое слово без пробелов. Например: 2, 4, 6.</p>
+          <div class="fxc-stress-cells">
+            ${d.cells.map((c, i) => `<div class="fxc-stress-cell">
+              ${d.cells.length > 1 ? `<span draggable="true" data-drag-stress="${i}" title="Перетащить в корзину">⠿</span>` : ""}
+              <input type="text" data-stress-input="label" data-index="${i}" value="${esc(c.label)}"
+                maxlength="24" aria-label="Подпись ячейки ${i+1}">
+              ${c.checked ? '<span title="Ячейка отмечена">✓</span>' : ""}
+              ${button("stress-cut-cell","×", `data-index="${i}" aria-label="Убрать ячейку ${i+1}" title="Убрать ячейку" ${d.cells.length === 1 ? "disabled" : ""}`)}
+            </div>`).join("")}
+          </div>
+          <div class="fxc-row">
+            ${button("stress-add-cell","+ Ячейка",d.cells.length >= 30 ? "disabled" : "")}
+            ${d.cells.length > 1 ? '<span class="fxc-stress-bin" data-stress-bin>🗑 Перетащи сюда</span>' : ""}
+          </div>`}
+        <div class="fxc-row fxc-stress-save">
+          ${button("stress-save","Сохранить")}${button("stress-cancel","Отмена")}
+          ${d.id ? button("stress-delete-track","Удалить раздел") : ""}
+        </div></div>` : button("stress-new-track","+ Раздел")}
+    </div>`;
+  }
 
-        ok: {
-          label: "Сохранить"
-        },
+  function removeDraftCell(state, index) {
+    const d = state.stressDraft;
+    if (!d || d.renameOnly || d.cells.length <= 1 || !Number.isInteger(index) ||
+      index < 0 || index >= d.cells.length) return false;
+    d.cells.splice(index, 1);
+    return true;
+  }
 
-        rejectClose: false
-      });
+  async function editStress(action, state, actor, item, control, resolveActor) {
+    if (!game.user.isGM) return;
+    if (action === "stress-editor") {
+      if (!state.stressDraft) state.editStress = !state.editStress;
+      return;
+    }
+    if (!state.editStress) return;
+    const d = state.stressDraft;
+    if (d && d.actorUuid !== actor.uuid) { state.stressDraft = null; return; }
+    if (action === "stress-new-track" && !d) state.stressDraft = stressDraft(actor);
+    else if (action === "stress-open-track" && !d && item?.type === "stress") {
+      state.stressDraft = stressDraft(actor, item);
+    } else if (action === "stress-cancel") state.stressDraft = null;
+    else if (!d) return;
+    else if (action === "stress-add-cell" && !d.renameOnly && d.cells.length < 30) {
+      const last = d.cells.at(-1)?.label;
+      const next = last === "1" && d.cells.length > 1 && d.cells.every(c => c.label === "1") ? 1 :
+        integer(last) && Number.isSafeInteger(Number(last)+1) ? Number(last)+1 : d.cells.length+1;
+      d.cells.push({label:String(next), checked:false});
+    } else if (action === "stress-cut-cell") removeDraftCell(state, Number(control.dataset.index));
+    else if (action === "stress-save" || action === "stress-delete-track") {
+      const live = resolveActor();
+      if (!live || live.uuid !== d.actorUuid || !game.user.isGM) return;
+      const current = d.id ? live.items.get(d.id) : null;
+      if (d.id && !sameStress(current, d.before)) return ui.notifications.warn(
+        "Шкала изменилась в другом окне. Отмени черновик и открой её снова.");
+      if (action === "stress-delete-track") {
+        if (!current) return;
+        const yes = await foundry.applications.api.DialogV2.confirm({
+          window: {title:"Удалить раздел стресса?"},
+          content: `<p>«${esc(current.name)}»: будут удалены все ячейки и их отметки.</p>`,
+          yes: {label:"Удалить"}, no: {label:"Отмена", default:true}, rejectClose:false
+        });
+        if (yes !== true || !game.user.isGM) return;
+        const latest = resolveActor();
+        if (latest?.uuid !== d.actorUuid || !sameStress(latest.items.get(d.id), d.before)) {
+          return ui.notifications.warn("Раздел изменился, удаление отменено.");
+        }
+        await latest.deleteEmbeddedDocuments("Item", [d.id]);
+      } else {
+        const name = d.name.trim();
+        if (!name) return ui.notifications.warn("Введите название раздела.");
+        if (d.renameOnly) {
+          if (current.name !== name) await current.update({name});
+        } else {
+          const values = d.cells.map(c=>c.label.trim());
+          if (!values.length || values.length > 30 || values.some(v => !v || /\s/.test(v) || v.length > 24)) {
+            return ui.notifications.warn("У каждой ячейки должна быть подпись: число или слово без пробелов.");
+          }
+          const unchangedCells = current && d.before.size === values.length && values.every((v,i) =>
+            v === (d.before.labelType === 1 ? "1" : d.before.labelType === 2 ?
+              (d.before.customLabel.split(" ")[i] || String(i+1)) : String(i+1))) &&
+            d.cells.every((c,i)=>c.checked===Boolean(d.before.value & (1 << i)));
+          if (unchangedCells) {
+            if (current.name !== name) await current.update({name});
+          } else {
+            const labelType = values.every((v,i)=>v===String(i+1)) ? 0 : values.every(v=>v==="1") ? 1 : 2;
+            const system = {
+              size: values.length,
+              value: d.cells.reduce((n,c,i)=>n+(c.checked ? 2 ** i : 0),0),
+              labelType, customLabel: labelType === 2 ? values.join(" ") : ""
+            };
+            if (current) await current.update({name,...Object.fromEntries(Object.entries(system).map(([k,v])=>["system."+k,v]))});
+            else await live.createEmbeddedDocuments("Item",[{name,type:"stress",system}],{renderSheet:false});
+          }
+        }
+      }
+      state.stressDraft = null;
+    }
+  }
 
+
+  async function createCardItem(actor, type, resolveActor) {
+    if (!allowed(actor) || !["aspect", "consequence"].includes(type)) return;
+    const aspect = type === "aspect";
+    if (!aspect && !game.user.isGM) return;
+    const result = await foundry.applications.api.DialogV2.input({
+      modal: false,
+      render: (_event, dialog) => {
+        dialog.bringToFront();
+        dialog.element.querySelector("[name=value]")?.focus({preventScroll:true});
+      },
+      window: { title: aspect ? "Новый аспект" : "Новое последствие" },
+      content: aspect
+        ? `<div class="fxc-editor"><label>Текст аспекта<textarea name="value" rows="3" required></textarea></label>
+           <label>Подпись (необязательно)<input name="label" type="text"></label></div>`
+        : `<div class="fxc-editor"><label>Ячейка последствия<select name="severity">
+            <option value="2">Лёгкое (2)</option><option value="4">Среднее (4)</option><option value="6">Тяжёлое (6)</option>
+            <option value="8">Экстремальное (8), если есть в ваших правилах</option><option value="other">Другая</option></select></label>
+           <label>Своя подпись (необязательно)<input name="label" type="text"></label>
+           <label>Текст последствия (пусто, если создаёшь свободную ячейку)<textarea name="value" rows="3"></textarea></label></div>`,
+      ok: { label: "Добавить" }, rejectClose: false
+    });
     if (!result) return;
 
-    const text = String(result.value ?? "");
+    const live = resolveActor();
+    if (!live || live.uuid !== actor.uuid || !allowed(live) || (!aspect && !game.user.isGM)) return;
+    const value = typeof result.value === "string" ? result.value.trim() : "";
+    const custom = typeof result.label === "string" ? result.label.trim() : "";
+    if (aspect && !value) return ui.notifications.warn("Введите текст аспекта.");
+    const severity = String(result.severity ?? "2");
+    const slots = {"2":"Лёгкое", "4":"Среднее", "6":"Тяжёлое", "8":"Экстремальное"};
+    const icon = !aspect && Object.hasOwn(slots,severity) ? severity : "";
+    const label = custom || (aspect ? "" : icon ? slots[icon] : "Последствие");
+    const name = aspect ? label || "Аспект" : icon ? `${label} (${icon})` : label;
+    const system = { value: fmt(value), label: aspect || !icon ? label : name };
+    if (!aspect) Object.assign(system,{type:0,icon,active:false});
+    await live.createEmbeddedDocuments("Item",[{name,type,system}],{renderSheet:false});
+  }
 
-    if (text === before) return;
 
-    const original = String(
-      item.system?.value ?? ""
-    );
-
-    const formatted =
-      /<\/?[a-z][^>]*>/i.test(original)
-        ? `<p>${
-            esc(text).replace(/\n/g, "<br>")
-          }</p>`
-        : text;
-
-    await item.update({
-      "system.value": formatted
+  async function editItem(actor, item, resolveActor) {
+    const keys = fields[item.type];
+    if (!keys) return;
+    const before = Object.fromEntries(keys.map(k => [k, item.system?.[k] ?? ""]));
+    const input = k => k === "rank"
+      ? `<input name="${k}" type="number" value="${esc(before[k])}">`
+      : `<textarea name="${k}" rows="${k === "label" ? 1 : 3}">${esc(plain(before[k]))}</textarea>`;
+    const result = await foundry.applications.api.DialogV2.input({
+      window: { title: `FateX: ${actor.name} / ${item.name}` },
+      content: `<div class="fxc-editor">${keys.map(k =>
+        `<label>${labels[k]}${input(k)}</label>`).join("")}</div>`,
+      ok: { label: "Сохранить" }, rejectClose: false
     });
+    if (!result) return;
 
-    ui.notifications.info(
-      "FateX: изменение сохранено"
-    );
+    const liveActor = resolveActor();
+    const live = liveActor?.items.get(item.id);
+    if (!live || liveActor.uuid !== actor.uuid || !allowed(liveActor) ||
+      (!game.user.isGM && concealed(live))) return;
+    const changes = {};
+    for (const k of keys) {
+      const old = k === "rank" ? String(before[k]) : plain(before[k]);
+      const text = String(result[k] ?? old);
+      if (text === old) continue;
+      if ((live.system?.[k] ?? "") !== before[k]) {
+        ui.notifications.warn("Это поле уже изменили в другом окне. Откройте редактор заново.");
+        return;
+      }
+      if (k === "rank" && !integer(text)) {
+        ui.notifications.warn("Ранг должен быть целым числом.");
+        return;
+      }
+      changes[`system.${k}`] = k === "rank" ? Number(text) :
+        k === "label" ? text : fmt(text);
+    }
+    if (Object.keys(changes).length) await live.update(changes);
   }
 
   function addCard(token) {
@@ -386,13 +666,22 @@
 
     const state = {
       el,
-      cfg: normalize(config(token)),
+      cfg: token.cardKey ? {...normalize(), x:0.14+(cards.size%6)*0.035, y:0.14+(cards.size%6)*0.04} : normalize(config(token)),
+      localCfg: readPersonalLayout(k),
       preview: null,
+      collapsed: readCollapsed(k),
+      scroll: 0,
+      busy: false,
+      editStress: false,
+      stressDraft: null,
+      dragStress: null,
       open: new Set()
     };
 
     cards.set(k, state);
     document.body.appendChild(el);
+    bindWindow(el);
+    raiseWindow(el);
 
     position(state);
     render(state, token);
@@ -413,10 +702,76 @@
       }
     }, true);
 
+    const receivePortrait = async file => {
+      const t = sceneToken(k);
+      if (!file || !t?.actor || state.busy || !canUploadPortrait(t.actor)) return;
+      state.busy = true;
+      try { await uploadPortrait(file,t.actor,() => sceneToken(k)?.actor); }
+      catch (err) { fail(err); }
+      finally { state.busy = false; }
+    };
+    el.addEventListener("change", e => {
+      if (!e.target.matches("[data-portrait-input]")) return;
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      receivePortrait(file);
+    });
+    el.addEventListener("dragover", e => {
+      if (!e.target.closest?.("[data-portrait-drop]") || !e.dataTransfer?.types?.includes("Files")) return;
+      e.preventDefault(); e.stopPropagation();
+      e.dataTransfer.dropEffect = "copy";
+    });
+    el.addEventListener("drop", e => {
+      if (!e.target.closest?.("[data-portrait-drop]") || !e.dataTransfer?.files?.length) return;
+      e.preventDefault(); e.stopPropagation();
+      if (e.dataTransfer.files.length !== 1) return ui.notifications.warn("Перетащите один файл изображения.");
+      receivePortrait(e.dataTransfer.files[0]);
+    });
+
+    el.addEventListener("input", e => {
+      const d = state.stressDraft;
+      if (!game.user.isGM || !state.editStress || !d || state.busy) return;
+      if (e.target.dataset.stressInput === "name") d.name = e.target.value;
+      if (e.target.dataset.stressInput === "label" && !d.renameOnly) {
+        const cell = d.cells[Number(e.target.dataset.index)];
+        if (cell) cell.label = e.target.value;
+      }
+    });
+    const clearDragStress = () => {
+      state.dragStress = null;
+      el.querySelector("[data-stress-bin]")?.classList.remove("fxc-stress-drop-active");
+    };
+    el.addEventListener("dragstart", e => {
+      const handle = e.target.closest?.("[data-drag-stress]");
+      if (!handle || !e.dataTransfer || !game.user.isGM || state.busy ||
+        !state.stressDraft || state.stressDraft.renameOnly) return;
+      state.dragStress = { draft:state.stressDraft, index:Number(handle.dataset.dragStress) };
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("application/x-fatex-stress-cell", String(handle.dataset.dragStress));
+      el.querySelector("[data-stress-bin]")?.classList.add("fxc-stress-drop-active");
+      e.stopPropagation();
+    });
+    el.addEventListener("dragover", e => {
+      if (!game.user.isGM || !state.dragStress || !e.target.closest?.("[data-stress-bin]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = "move";
+    });
+    el.addEventListener("drop", e => {
+      if (!game.user.isGM || !state.dragStress || !e.target.closest?.("[data-stress-bin]")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const {draft,index} = state.dragStress;
+      clearDragStress();
+      const token = sceneToken(k);
+      if (!state.busy && token?.actor?.uuid === draft.actorUuid &&
+        state.stressDraft === draft && removeDraftCell(state,index)) render(state,token);
+    });
+    el.addEventListener("dragend", clearDragStress);
+
     el.addEventListener("pointerdown", e => {
       if (
-        !game.user.isGM ||
-        e.button !== 0 ||
+        state.collapsed || e.button !== 0 ||
         e.target.closest("button")
       ) return;
 
@@ -431,7 +786,7 @@
       drag = {
         mode,
         id: e.pointerId,
-        origin: { ...state.cfg },
+        origin: { ...(state.localCfg ?? state.cfg) },
         sx: e.clientX,
         sy: e.clientY
       };
@@ -474,7 +829,7 @@
       position(state);
     });
 
-    const finish = async (e, save) => {
+    const finish = (e, save) => {
       if (!drag || e.pointerId !== drag.id) return;
 
       drag = null;
@@ -482,14 +837,10 @@
       state.preview = null;
 
       if (save && next) {
-        try {
-          await token.document.setFlag(
-            NS, FLAG, next
-          );
-          state.cfg = next;
-        } catch (err) {
-          fail(err);
-        }
+        state.localCfg = next;
+        savePersonalLayout(k, next);
+        const live = sceneToken(k);
+        if (live?.actor) render(state, live);
       }
 
       position(state);
@@ -513,93 +864,149 @@
       if (!control) return;
 
       const action = control.dataset.action;
-      const a = token.actor;
+      const liveToken = sceneToken(k);
+      const a = liveToken?.actor;
+      if (!a) return;
+
+      if (action === "close-personal") {
+        closeActorCard(k);
+        return;
+      }
+      if (action === "pick-portrait") {
+        if (!state.busy && canUploadPortrait(a)) el.querySelector("[data-portrait-input]")?.click();
+        return;
+      }
+
+      if (action === "collapse") {
+        setCollapsed(k, !state.collapsed);
+        state.el.querySelector('[data-action="collapse"]')?.focus();
+        return;
+      }
+
+      if (action === "reset-layout") {
+        state.localCfg = null;
+        savePersonalLayout(k, null);
+        render(state, liveToken);
+        position(state);
+        return;
+      }
 
       if (action === "sheet") {
-        a.sheet.render(true);
+        if (canOpenSheet(a)) a.sheet?.render(true);
         return;
       }
 
-      if (
-        action === "remove" &&
-        game.user.isGM
-      ) {
-        try {
-          await token.document.unsetFlag(
-            NS, FLAG
-          );
-        } catch (err) {
-          fail(err);
-        }
-        return;
-      }
+      if (state.busy) return;
+      if (!allowed(a)) return;
+      const item = a.items.get(control.dataset.id);
+      if (item && !game.user.isGM && concealed(item)) return;
 
-      if (!allowed(a)) {
-        ui.notifications.warn(
-          "Нет прав редактировать персонажа"
-        );
-        return;
-      }
-
-      const item = a.items.get(
-        control.dataset.id
-      );
-
+      state.busy = true;
       try {
-        if (action === "edit" && item) {
-          await editItem(item);
-        }
-
-        else if (action === "active" && item) {
-          await item.update({
-            "system.active": !item.system.active
+        if (action === "remove" && game.user.isGM && liveToken.document) {
+          await liveToken.document.unsetFlag(NS, FLAG);
+        } else if (action === "visibility" && game.user.isGM &&
+          item && concealTypes.has(item.type)) {
+          if (concealed(item)) await item.unsetFlag(NS, HIDDEN);
+          else await item.setFlag(NS, HIDDEN, true);
+          refreshSheetMasks();
+        } else if (action.startsWith("stress-")) {
+          await editStress(action,state,a,item,control,() => sceneToken(k)?.actor);
+        } else if (action === "add-item") {
+          await createCardItem(a, control.dataset.type, () => sceneToken(k)?.actor);
+        } else if (action === "edit" && item) {
+          await editItem(a, item, () => sceneToken(k)?.actor);
+        } else if (action === "active" && item?.type === "consequence") {
+          await item.update({ "system.active": !item.system.active });
+        } else if (action === "fate" && a.system?.fatepoints) {
+          const step = Number(control.dataset.step);
+          const old = Number(a.system.fatepoints.current) || 0;
+          if (Math.abs(step) === 1) await a.update({
+            "system.fatepoints.current": Math.max(0, old + step)
           });
-        }
-
-        else if (action === "fate") {
-          const old = Number(
-            a.system?.fatepoints?.current
-          ) || 0;
-
-          await a.update({
-            "system.fatepoints.current": Math.max(
-              0,
-              old + Number(control.dataset.step)
-            )
+        } else if (action === "refresh" && a.system?.fatepoints) {
+          const before = a.system.fatepoints.refresh;
+          const result = await foundry.applications.api.DialogV2.input({
+            window: { title: "Обновление очков судьбы" },
+            content: `<input name="refresh" type="number" min="0" step="1" value="${esc(before)}">`,
+            ok: { label: "Сохранить" }, rejectClose: false
           });
-        }
-
-        else if (action === "stress" && item) {
+          const actor = sceneToken(k)?.actor;
+          if (!result || !allowed(actor)) return;
+          if (actor.system?.fatepoints?.refresh !== before) {
+            ui.notifications.warn("Обновление уже изменили в другом окне.");
+          } else if (integer(result.refresh) && Number(result.refresh) >= 0) {
+            await actor.update({ "system.fatepoints.refresh": Number(result.refresh) });
+          }
+        } else if (action === "stress" && item?.type === "stress") {
           const idx = Number(control.dataset.box);
-          const size = Number(item.system?.size);
-          const bits = Number(item.system?.value);
-
-          if (
-            Number.isInteger(idx) &&
-            Number.isInteger(size) &&
-            Number.isInteger(bits) &&
-            idx >= 0 &&
-            idx < size &&
-            idx < 30 &&
-            bits >= 0
-          ) {
-            await item.update({
-              "system.value": bits ^ (1 << idx)
-            });
+          const size = stressBoxes(item)?.length ?? 0;
+          const bits = Number(item.system.value);
+          if (integer(idx) && integer(bits) && idx >= 0 && idx < size && idx < 30 && bits >= 0) {
+            await item.update({ "system.value": bits ^ (1 << idx) });
           }
         }
       } catch (err) {
         fail(err);
+      } finally {
+        state.busy = false;
+        const latest = sceneToken(k);
+        if (latest?.actor && cards.get(k) === state) {
+          render(state, latest);
+          if (game.user.isGM && (action === "stress-new-track" || action === "stress-open-track")) {
+            el.querySelector('[data-stress-input="name"]')?.focus();
+          } else if (game.user.isGM && action === "stress-add-cell") {
+            [...el.querySelectorAll('[data-stress-input="label"]')].at(-1)?.focus();
+          }
+        }
       }
+
     });
+  }
+
+  function setCollapsed(k, collapsed) {
+    const state = cards.get(k);
+    const token = sceneToken(k);
+    if (!state || !token?.actor) return;
+    state.collapsed = collapsed;
+    saveCollapsed(k, collapsed);
+    render(state, token);
+    position(state);
+    if (!collapsed) raiseWindow(state.el);
+    renderCardMenu();
+  }
+
+  function renderCardMenu() {
+    const menu = document.getElementById("fxc-card-menu");
+    if (!menu || menu.hidden) return;
+    menu.replaceChildren();
+    if (!cards.size) {
+      menu.textContent = "Нет открытых карточек. Откройте персонажа через «Карточка».";
+      return;
+    }
+    for (const [k, state] of cards) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.key = k;
+      button.dataset.action = "personal-card";
+      button.textContent = `${state.collapsed ? "Развернуть" : "Свернуть"}: ${sceneToken(k)?.actor?.name ?? "Персонаж"}`;
+      menu.appendChild(button);
+    }
   }
 
   function sync() {
     const active = new Set();
 
-    if (canvas?.ready) {
+    for (const id of personalActorIds) {
+      const source = personalSource(id);
+      if (!source) continue;
+      active.add(source.cardKey);
+      if (!cards.has(source.cardKey)) addCard(source);
+      else if (!cards.get(source.cardKey).preview) render(cards.get(source.cardKey),source);
+    }
+    if (globalThis.canvas?.ready) {
       for (const t of canvas.tokens.placeables) {
-        if (!t.actor || !config(t)) continue;
+        if (!t.actor || !config(t) || (!game.user.isGM && t.document.hidden)) continue;
 
         const k = key(t);
         active.add(k);
@@ -612,6 +1019,7 @@
           if (!s.preview) {
             s.cfg = normalize(config(t));
             position(s);
+            render(s, t);
           }
         }
       }
@@ -623,6 +1031,8 @@
         cards.delete(k);
       }
     }
+    renderCardMenu();
+    actorMenu();
   }
 
   function refreshActor(actor) {
@@ -633,8 +1043,7 @@
         t?.actor &&
         (
           !actor ||
-          t.actor.uuid === actor.uuid ||
-          t.actor.id === actor.id
+          t.actor.uuid === actor.uuid
         )
       ) {
         render(s, t);
@@ -645,7 +1054,7 @@
   async function toggleSelected() {
     if (!game.user.isGM) return;
 
-    const t = canvas.tokens.controlled[0];
+    const t = globalThis.canvas?.tokens?.controlled?.[0];
 
     if (!t?.actor) {
       ui.notifications.warn(
@@ -745,6 +1154,10 @@
     stunts: "Трюки",
     gm: "Мастеру"
   };
+  const masterGuideTabs = new Set(["gm"]);
+  const canViewGuideTab = id =>
+    Object.hasOwn(tabs, id) && (!masterGuideTabs.has(id) || Boolean(game.user?.isGM));
+
 
   const panel = t =>
     `<div class="fxc-panel">${t}</div>`;
@@ -757,8 +1170,116 @@
       </option>
     `).join("");
 
-  const stuntText = () =>
-    `Поскольку ${draft.why}, получаю +2, когда действую ${draft.approach.toLowerCase()}, ${draft.action} и ${draft.when}.`;
+  const stuntApproaches = ["Аккуратно","Хитро","Эффектно","Сильно","Быстро","Скрытно"];
+  const stuntActions = ["преодолеваю препятствие","создаю преимущество","атакую","защищаюсь"];
+  const sentencePart = s => String(s ?? "").trim().replace(/[.!?…]+$/u,"");
+  const stuntText = () => {
+    const why = sentencePart(draft.why) || "[особенность героя]";
+    if (stuntMode === "session") {
+      return `Поскольку ${why}, раз за сессию я могу ${sentencePart(draft.effect) || "[особый эффект]"}.`;
+    }
+    return `Поскольку ${why}, я получаю +2, когда ${draft.approach.toLowerCase()} ${draft.action} при таком условии: ${sentencePart(draft.when) || "[узкая ситуация]"}.`;
+  };
+
+  const stuntExamples = [
+    {
+      topic: "Переговоры · Свой человек",
+      good: "У меня связи в портовом квартале. Если там нашей группе нужно укрыться, я нахожу знакомого, который пускает нас к себе до утра.",
+      result: "Укрытие действительно есть. Бросать, чтобы знакомый впустил группу, не нужно. Если враги позже узнают адрес, трюк этого не отменит.",
+      broad: "Я убеждаю любого помочь нам.",
+      reason: "Неясно, о какой помощи речь и почему связи в порту действуют на кого угодно."
+    },
+    {
+      topic: "Расследование · Память вещей",
+      good: "Я умею читать прошлое вещей. Коснувшись дверцы сейфа, я вижу, кто открывал его последним.",
+      result: "Если такая магия есть в вашем мире, видение приходит без броска. Если человек был в маске, я вижу маску. Трюк даёт улику, а не определяет, виноват ли этот человек.",
+      broad: "Я узнаю, кто виноват в любом преступлении.",
+      reason: "Здесь прикосновение к вещи уже не нужно, а улику подменяет готовый ответ на всё расследование."
+    },
+    {
+      topic: "Бой · Быстрее всех",
+      good: "Я привык к засадам. Если на меня нападают из засады в начале физического конфликта, я могу действовать первым.",
+      result: "Я получаю первый ход, не дополнительный. Могу атаковать, прикрыть союзника или побежать к выходу; если выбранное действие требует броска, бросаю как обычно.",
+      broad: "В начале боя я вывожу из строя любого противника.",
+      reason: "Нет разницы между безымянным часовым и главным врагом. В приключенческом боевике можно отдельно договориться о версии, которая убирает одного безымянного противника вместо обычного действия."
+    },
+    {
+      topic: "Дополнительно: погоня · Знаю эти крыши",
+      good: "Я вырос на этих крышах. В родном квартале я могу срезать путь и без броска оказаться впереди беглеца.",
+      result: "Я уже впереди него. Поймать его или заставить сдаться — отдельная задача.",
+      broad: "Я выигрываю любую погоню.",
+      reason: "Неясно, почему знание крыш помогает на реке и что значит «выигрываю»: догоняю, преграждаю путь или уже схватил?"
+    }
+  ];
+
+  function stuntExampleSection() {
+    return `
+      <details class="fxc-guide-more fxc-stunt-examples"><summary>Примеры трюков: что срабатывает, а что слишком широко</summary>
+        <p>Все примеры ниже — трюки раз за игровую сессию. Сравни, какой конкретный результат обещает первая формулировка и насколько шире вторая.</p>
+        ${stuntExamples.map(ex => `
+          <div class="fxc-panel fxc-stunt-example">
+            <h4>${esc(ex.topic)}</h4>
+            <p><b>Работает так:</b> «${esc(ex.good)}»</p>
+            <p><b>За столом:</b> ${esc(ex.result)}</p>
+            <p><b>Слишком широко:</b> «${esc(ex.broad)}» ${esc(ex.reason)}</p>
+          </div>`).join("")}
+        <p class="fxc-small">Примеры адаптированы для справочника. См. <a href="https://fate-srd.com/fate-accelerated/stunts" target="_blank" rel="noopener noreferrer">трюки со связями и первым ходом в Fate Accelerated</a> и <a href="https://www.reddit.com/r/FATErpg/comments/1qve1pn/narrative_stunts_are_the_best/" target="_blank" rel="noopener noreferrer">идеи сообщества про чтение прошлого предметов</a>.</p>
+      </details>`;
+  }
+
+  function stuntLimits() {
+    return `
+      <details class="fxc-guide-more"><summary>Границы трюка: правила и советы</summary>
+        <p><b>По правилам:</b> трюк может дать конкретный результат без броска. В руководстве Evil Hat ритуал даёт успех со стилем в одной задаче многоэтапного испытания. Одна задача решена целиком, остальные идут как обычно.</p>
+        <p><b>Ограничение Fate Core:</b> трюк не переписывает базовые правила призывов, навязываний и экономики очков судьбы. Например, «всегда бесплатно отказываюсь от навязывания» не подходит. Конкретный эффект может дать бесплатный призыв или требовать очко судьбы за активацию.</p>
+        <p><b>Совет, а не запрет:</b> «раз за сессию» отвечает на вопрос «как часто?», а не «что именно я получаю?». Назови условие и результат. Если трюк обещает результат, за этот результат не надо бросать.</p>
+        <p><b>Где нет единого ответа:</b> одни столы допускают мгновенное снятие подходящего последствия. Роберт Ханц советует трюком запустить восстановление, но оставить обычный срок. Это вопрос правил и жанра за вашим столом, а не общий запрет на трюки с последствиями.</p>
+        <p class="fxc-small"><a href="https://evilhat.com/wp-content/uploads/2022/07/Fate-Accelerated-Core-Conversion-Guide.pdf#page=15" target="_blank" rel="noopener noreferrer">Пример ритуала Evil Hat</a> · <a href="https://fate-srd.com/fate-core/building-stunts#creating-a-rules-exception" target="_blank" rel="noopener noreferrer">О границах исключений в Fate Core</a> · <a href="https://www.reddit.com/r/FATErpg/comments/vm1v2u/" target="_blank" rel="noopener noreferrer">Обсуждение последствий</a></p>
+      </details>`;
+  }
+
+
+  function stuntsBody() {
+    const bonus = stuntMode === "bonus";
+    const option = (x, selected) => `<option value="${esc(x)}" ${x === selected ? "selected" : ""}>${esc(x)}</option>`;
+    return `
+      <p><b>Трюк</b> — конкретная способность героя. Выбери один из двух базовых шаблонов Fate Accelerated.</p>
+      ${stuntExampleSection()}
+      <label>Шаблон
+        <select data-field="stuntMode">
+          <option value="bonus" ${bonus ? "selected" : ""}>+2 к конкретному действию</option>
+          <option value="session" ${bonus ? "" : "selected"}>Особый эффект раз за сессию</option>
+        </select>
+      </label>
+      ${bonus
+        ? panel("<b>Пример:</b> опытный репортёр получает +2, когда Хитро создаёт преимущество, беседуя со свидетелем, который боится огласки.")
+        : panel("<b>Раз за сессию</b> значит один раз за всю игровую сессию. Если условие выполнено и трюк обещает результат, этот результат наступает без броска. За то, чего трюк не обещает, действуют обычные правила.")}
+      <label>Почему герой умеет это делать?
+        <input data-stunt="why" maxlength="160" value="${esc(draft.why)}" placeholder="я опытный репортёр">
+      </label>
+      ${bonus ? `
+        <label>Как действует герой?
+          <select data-stunt="approach">${stuntApproaches.map(x=>option(x,draft.approach)).join("")}</select>
+        </label>
+        <label>Какое действие получает бонус?
+          <select data-stunt="action">${stuntActions.map(x=>option(x,draft.action)).join("")}</select>
+        </label>
+        <label>В какой именно ситуации?
+          <input data-stunt="when" maxlength="160" value="${esc(draft.when)}" placeholder="свидетель боится огласки">
+        </label>` : `
+        <label>Что именно герой может сделать? Если нужно, допиши предел эффекта.
+          <input data-stunt="effect" maxlength="240" value="${esc(draft.effect)}" placeholder="найти в портовом квартале знакомого, который укроет группу до утра">
+        </label>`}
+      <label>Черновик трюка<textarea class="fxc-stunt-preview" rows="3" data-preview readonly></textarea></label>
+      <button type="button" data-action="copy-stunt">Скопировать трюк</button>
+      <p class="fxc-small">Прочитай вслух: понятно ли, когда трюк срабатывает и что меняет? Если +2 подходит почти к любому броску, сузь условие. Договорись с мастером до игры.</p>
+      ${stuntLimits()}
+      <details class="fxc-guide-more"><summary>Если вы играете в Fate Core</summary>
+        <p>Там трюки могут давать бонус, разрешать новое действие навыку в узкой ситуации или менять правило. Например, репортёр может использовать Контакты вместо Расследования, когда проверяет слух по своим проверенным источникам. В Accelerated вместо списка навыков используются подходы, поэтому такой трюк нельзя просто перенести без адаптации.</p>
+      </details>
+      <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/stunts" target="_blank" rel="noopener noreferrer">Правила трюков в Fate Accelerated</a></p>`;
+  }
+
 
   function guideBody() {
     if (tab === "actions") {
@@ -769,6 +1290,10 @@
         : a.out[result];
 
       return `
+        <p><b>Сначала скажи, чего хочешь и как действуешь.</b> Подход — <em>как</em>, действие — <em>зачем</em>. Если ничто не мешает, кубики не нужны.</p>
+        <details class="fxc-guide-more"><summary>Одно движение, разные цели</summary>
+          <p>Герой опрокидывает стол. Хочет добраться до выхода несмотря на погоню? Это может быть преодоление. Хочет перегородить путь и дать напарнику фору? Создание преимущества. Хочет ранить противника столом? Атака. Хочет прикрыться столом от чужого удара? Защита.</p>
+        </details>
         <label>Действие</label>
         <select data-field="action">
           ${options(actions.map(a => a.name), choice)}
@@ -805,9 +1330,10 @@
 
     if (tab === "aspects") {
       return [
-        "<b>Призыв:</b> +2 или перебросить кубики за очко судьбы либо бесплатный призыв, объяснив связь с аспектом.",
-        "<b>Навязывание:</b> осложнение за очко судьбы; отказ обычно стоит очко.",
-        "<b>Усиление:</b> кратковременный аспект с одним бесплатным призывом."
+        "<b>Аспект уже правда.</b> Если в зале темно, это влияет на то, что видно. За сам факт жетон не тратится.",
+        "<b>Призыв даёт бонус.</b> «В зале темно» помогает мне выскользнуть: объясняю связь и получаю +2 или переброс за жетон либо бесплатный призыв.",
+        "<b>Навязывание предлагает осложнение.</b> В темноте я теряю из виду напарника. Могу обсудить формулировку, принять осложнение и получить очко или заплатить одно за отказ.",
+        "<b>Усиление</b> — краткое преимущество, которое можно призвать один раз бесплатно."
       ].map(panel).join("");
     }
 
@@ -815,68 +1341,11 @@
       return [
         "<b>Стресс</b> поглощает вред в конфликте; после конфликта обычно очищается.",
         "<b>Последствия</b> — аспекты. В стандартной Fate Accelerated: лёгкое 2, среднее 4, тяжёлое 6 сдвигов.",
-        "<b>Сдача:</b> до броска, который выведет героя из конфликта. Последствия оговариваются."
+        "<b>Уступка:</b> заяви её до броска противника. Ты проигрываешь конфликт, но можешь договориться об условиях выхода."
       ].map(panel).join("");
     }
 
-    if (tab === "stunts") {
-      return `
-        <p>
-          Создание черновика трюка.
-          Согласуйте его с мастером.
-        </p>
-
-        <label>Особенность героя</label>
-        <input data-stunt="why"
-               value="${esc(draft.why)}">
-
-        <label>Подход</label>
-        <select data-stunt="approach">
-          ${
-            [
-              "Аккуратно",
-              "Умно",
-              "Эффектно",
-              "Сильно",
-              "Быстро",
-              "Хитро"
-            ].map(x => `
-              <option ${
-                x === draft.approach
-                  ? "selected" : ""
-              }>${x}</option>
-            `).join("")
-          }
-        </select>
-
-        <label>Действие</label>
-        <select data-stunt="action">
-          ${
-            [
-              "преодолеваю препятствие",
-              "создаю преимущество",
-              "атакую",
-              "защищаюсь"
-            ].map(x => `
-              <option ${
-                x === draft.action
-                  ? "selected" : ""
-              }>${x}</option>
-            `).join("")
-          }
-        </select>
-
-        <label>Условие</label>
-        <input data-stunt="when"
-               value="${esc(draft.when)}">
-
-        <div class="fxc-panel" data-preview></div>
-
-        <button data-action="copy-stunt">
-          Скопировать трюк
-        </button>
-      `;
-    }
+    if (tab === "stunts") return stuntsBody();
 
     if (tab === "gm") {
       return [
@@ -892,6 +1361,7 @@
 
   function renderGuide() {
     if (!guide) return;
+    if (!canViewGuideTab(tab)) tab = "actions";
 
     guide.querySelector(
       ".fxc-body"
@@ -899,9 +1369,7 @@
       <nav>
         ${
           Object.entries(tabs)
-            .filter(([id]) =>
-              id !== "gm" || game.user.isGM
-            )
+            .filter(([id]) => canViewGuideTab(id))
             .map(([id, label]) => `
               <button data-tab="${id}"
                       aria-pressed="${id === tab}">
@@ -924,7 +1392,7 @@
     );
 
     if (preview) {
-      preview.textContent = stuntText();
+      preview.value = stuntText();
     }
   }
 
@@ -959,8 +1427,11 @@
       const t = e.target.closest("[data-tab]");
 
       if (t) {
+        if (!canViewGuideTab(t.dataset.tab)) return;
         tab = t.dataset.tab;
+        guide.querySelector(".fxc-body").scrollTop = 0;
         renderGuide();
+        guide.querySelector(`[data-tab="${tab}"]`)?.focus({ preventScroll: true });
         return;
       }
 
@@ -978,9 +1449,10 @@
             "Трюк скопирован"
           );
         } catch {
-          ui.notifications.warn(
-            "Браузер запретил копирование."
-          );
+          const preview = guide?.querySelector("[data-preview]");
+          preview?.focus();
+          preview?.select();
+          ui.notifications.warn("Текст выделен. Нажмите Ctrl+C, чтобы скопировать.");
         }
       }
     });
@@ -1000,12 +1472,16 @@
         adv = e.target.value;
       }
 
-      if (f) renderGuide();
+      if (f === "stuntMode") stuntMode = e.target.value === "session" ? "session" : "bonus";
+      if (f) {
+        renderGuide();
+        if (f === "stuntMode") guide.querySelector('[data-field="stuntMode"]')?.focus({preventScroll:true});
+      }
     });
 
     guide.addEventListener("input", e => {
       const k = e.target.dataset.stunt;
-      if (!k) return;
+      if (!Object.hasOwn(draft,k)) return;
 
       draft[k] = e.target.value;
 
@@ -1013,7 +1489,7 @@
         "[data-preview]"
       );
 
-      if (p) p.textContent = stuntText();
+      if (p) p.value = stuntText();
     });
 
     renderGuide();
@@ -1028,26 +1504,72 @@
     d.id = "fxc-dock";
 
     d.innerHTML = `
-      <button data-action="guide">
+      <button type="button" data-action="guide">
         📖 Fate
       </button>
+      <button type="button" data-action="personal-menu" aria-expanded="false"
+        aria-controls="fxc-card-menu">Мои окна</button>
+      <div id="fxc-card-menu" class="fxc-card-menu" hidden></div>
 
-      ${
-        game.user.isGM
-          ? `<button data-action="card">
-               ▣ Карточка
-             </button>`
-          : ""
-      }
+      <button type="button" data-action="card" aria-expanded="false" aria-controls="fxc-actor-menu">▣ Карточка</button>
+      <button type="button" data-action="scene-aspects">Аспекты сцены</button>
+      <div id="fxc-actor-menu" class="fxc-card-menu" hidden>
+        <label>Персонаж<input type="search" data-actor-search autocomplete="off" placeholder="Поиск по имени"></label>
+        <div data-actor-results></div>
+        ${game.user.isGM ? '<button type="button" data-action="token-card">Карточка выделенного токена</button>' : ""}
+      </div>
     `;
 
+    const actorPicker = d.querySelector("#fxc-actor-menu");
+    const personalPicker = d.querySelector("#fxc-card-menu");
+    const setMenu = (id, show) => {
+      const menu = d.querySelector("#"+id);
+      menu.hidden = !show;
+      d.querySelector(`[aria-controls="${id}"]`).setAttribute("aria-expanded",String(show));
+    };
+    d.addEventListener("input", e => { if (e.target.matches("[data-actor-search]")) actorMenu(); });
+    d.addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      if (!actorPicker.hidden) {
+        setMenu("fxc-actor-menu",false);
+        d.querySelector('[data-action="card"]').focus();
+      } else if (!personalPicker.hidden) {
+        setMenu("fxc-card-menu",false);
+        d.querySelector('[data-action="personal-menu"]').focus();
+      }
+    });
+    document.addEventListener("pointerdown", e => {
+      if (d.contains(e.target)) return;
+      setMenu("fxc-actor-menu",false);
+      setMenu("fxc-card-menu",false);
+    });
     d.addEventListener("click", e => {
-      const a = e.target.closest(
-        "[data-action]"
-      )?.dataset.action;
-
+      const control = e.target.closest("[data-action]");
+      const a = control?.dataset.action;
       if (a === "guide") toggleGuide();
-      if (a === "card") toggleSelected();
+      if (a === "card") {
+        setMenu("fxc-actor-menu",actorPicker.hidden);
+        setMenu("fxc-card-menu",false);
+        if (!actorPicker.hidden) { actorMenu(); actorPicker.querySelector("input").focus(); }
+      }
+      if (a === "open-actor") {
+        openActorCard(control.dataset.actorId);
+        setMenu("fxc-actor-menu",false);
+        d.querySelector('[data-action="card"]').focus();
+      }
+      if (a === "token-card") { setMenu("fxc-actor-menu",false); toggleSelected(); }
+      if (a === "personal-menu") {
+        setMenu("fxc-card-menu",personalPicker.hidden);
+        setMenu("fxc-actor-menu",false);
+        renderCardMenu();
+      }
+      if (a === "personal-card") {
+        const state = cards.get(control.dataset.key);
+        if (state) setCollapsed(control.dataset.key, !state.collapsed);
+        for (const b of d.querySelectorAll("[data-key]")) {
+          if (b.dataset.key === control.dataset.key) { b.focus(); break; }
+        }
+      }
     });
 
     document.body.appendChild(d);
@@ -1065,7 +1587,7 @@
 
     node.textContent = `
       .fxc.fxc-overlay-card {
-        z-index: 105 !important;
+        z-index: 105;
         transform: none !important;
         display: flex;
         flex-direction: column;
@@ -1116,30 +1638,98 @@
         padding-bottom: 4px;
       }
 
-      .fxc.fxc-overlay-card .fxc-edit {
-        white-space: normal;
-        overflow-wrap: anywhere;
-        line-height: 1.5 !important;
+      .fxc.fxc-overlay-card .fxc-visibility-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
         min-width: 0;
       }
 
-      .fxc.fxc-overlay-card .fxc-entry {
-        display: flex;
-        gap: 8px;
-        flex-wrap: wrap;
-        align-items: flex-start;
-        padding: 4px 0;
+      .fxc.fxc-overlay-card button.fxc-edit-button {
+        display: block !important;
+        box-sizing: border-box;
+        width: 100% !important;
+        height: auto !important;
+        min-width: 0 !important;
+        min-height: 30px;
+        max-height: none !important;
+        max-width: 100%;
+        padding: 5px 8px;
+        text-align: start;
+        white-space: normal !important;
+        overflow-wrap: anywhere;
+        word-break: normal;
+        line-height: 1.4 !important;
+      }
+
+      .fxc.fxc-overlay-card .fxc-entry-content,
+      .fxc.fxc-overlay-card .fxc-entry-text,
+      .fxc.fxc-overlay-card .fxc-item-description {
+        display: block;
+        min-width: 0;
+        white-space: normal;
+        overflow-wrap: anywhere;
+      }
+
+      .fxc.fxc-overlay-card .fxc-item-name,
+      .fxc.fxc-overlay-card .fxc-consequence-label {
+        display: block;
+      }
+
+      .fxc.fxc-overlay-card .fxc-consequence > button {
+        flex: 0 0 auto;
       }
 
       .fxc.fxc-overlay-card .fxc-gold {
         color: #e7c78b;
       }
 
-      .fxc.fxc-overlay-card
-      .fxc-consequence .fxc-edit {
+      .fxc.fxc-overlay-card .fxc-section-head {
+        margin: 12px 0 7px;
+        border-bottom: 1px solid #746346;
+        padding-bottom: 4px;
         display: flex;
-        flex-direction: column;
-        gap: 3px;
+        flex-wrap: wrap;
+        gap: 4px 8px;
+        align-items: center;
+        justify-content: space-between;
+      }
+
+      .fxc.fxc-overlay-card .fxc-section-head h3 {
+        margin: 0;
+        border: 0;
+        padding: 0;
+      }
+
+      .fxc.fxc-overlay-card button.fxc-add-item,
+      .fxc.fxc-overlay-card button.fxc-visibility {
+        flex: 0 1 auto;
+        width: auto !important;
+        height: auto !important;
+        min-width: 0 !important;
+        max-width: 100%;
+        line-height: 1.3;
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: 11px;
+        padding: 3px 6px;
+      }
+
+      .fxc.fxc-overlay-card .fxc-body {
+        container-type: inline-size;
+        overflow-wrap: anywhere;
+        padding-bottom: 24px;
+      }
+
+      @container (max-width: 335px) {
+        .fxc.fxc-overlay-card .fxc-overview {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 5px;
+        }
+
+        .fxc.fxc-overlay-card .fxc-overview .fxc-portrait {
+          width: 70px;
+          max-height: 75px;
+        }
       }
 
       .fxc.fxc-overlay-card details {
@@ -1174,16 +1764,32 @@
 
     css();
     dock();
+    loadOpenActors();
     sync();
 
     Hooks.on("canvasReady", sync);
+    Hooks.on("createActor", sync);
+    Hooks.on("deleteActor", actor => {
+      if (personalActorIds.delete(actor.id)) saveOpenActors();
+      sync();
+    });
     Hooks.on("createToken", sync);
     Hooks.on("deleteToken", sync);
-    Hooks.on("updateToken", () => sync());
+    Hooks.on("updateToken", sync);
+    Hooks.on("updateActorDelta", sync);
+    Hooks.on("renderApplicationV2", onSheet);
+    Hooks.on("renderActorSheet", onSheet);
+    Hooks.on("renderItemSheet", onSheet);
+    Hooks.on("closeApplicationV2", app => mountedSheets.delete(app));
+    Hooks.on("closeActorSheet", app => mountedSheets.delete(app));
+    Hooks.on("closeItemSheet", app => mountedSheets.delete(app));
 
     Hooks.on(
       "updateActor",
-      actor => refreshActor(actor)
+      actor => {
+        if (actor?.id && personalActorIds.has(actor.id) && !personalSource(actor.id)) sync();
+        else { refreshActor(actor); actorMenu(); }
+      }
     );
 
     for (const hook of [
@@ -1194,6 +1800,7 @@
       Hooks.on(hook, item => {
         if (item.parent) {
           refreshActor(item.parent);
+          refreshSheetMasks();
         }
       });
     }
@@ -1205,7 +1812,7 @@
     });
 
     console.info(
-      "FateX Companion 0.2.1 ready"
+      "FateX Companion 0.6.5 ready"
     );
   }
 

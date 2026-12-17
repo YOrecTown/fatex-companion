@@ -1,9 +1,8 @@
-
 {
   "id": "fatex-companion",
   "title": "FateX Companion",
-  "description": "Shared scene cards and Fate Accelerated quick reference (Russian)",
-  "version": "0.1.0",
+  "description": "Personal character cards, scene aspects, and Fate Accelerated quick reference (Russian)",
+  "version": "0.6.5",
   "authors": [
     {
       "name": "Community prototype"
@@ -13,6 +12,12 @@
     "minimum": "14",
     "verified": "14"
   },
-  "esmodules": ["companion.js"],
-  "styles": ["companion.css"]
+  "esmodules": [
+    "companion.js",
+    "scene-aspects.js"
+  ],
+  "styles": [
+    "companion.css",
+    "scene-aspects.css"
+  ]
 }

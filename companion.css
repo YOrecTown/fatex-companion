@@ -224,3 +224,137 @@
   font-size: 12px;
   opacity: .85;
 }
+
+/* These are personal/presentation controls; document permissions are Foundry's. */
+.fxc .fxc-edit-button {
+  background: #2a3241;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fxc-visibility-row {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 5px;
+}
+
+.fxc .fxc-visibility {
+  justify-self: start;
+  width: auto;
+  padding: 1px 5px;
+  font-size: 11px;
+}
+
+.fxc .fxc-visibility[aria-pressed="true"] {
+  border-style: dashed;
+  background: #72512d;
+}
+
+.fxc-marked-hidden {
+  border-inline-start: 2px dashed #c79a5a;
+  padding-inline-start: 4px;
+}
+
+.fxc .fxc-read-box {
+  padding: 1px 5px;
+}
+
+.fxc .fxc-read-box.fxc-used {
+  background: #763535;
+  border-radius: 4px;
+}
+
+.fxc-collapsed .fxc-head strong {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fxc-editor label {
+  display: grid;
+  gap: 3px;
+  margin-bottom: 6px;
+}
+
+.fxc-editor textarea { width: 100%; }
+
+.fatex .fxc-concealed,
+.fxc-private-item-sheet {
+  display: none !important;
+}
+
+
+#fxc-dock { z-index: 115; }
+
+.fxc-card-menu:not([hidden]) {
+  position: absolute;
+  top: calc(100% + 4px);
+  inset-inline-start: 0;
+  display: grid;
+  gap: 4px;
+  max-height: min(390px, 55vh);
+  min-width: 230px;
+  overflow: auto;
+  padding: 8px;
+  color: #f5ecd9;
+  background: #1c222d;
+  border: 1px solid #9e8151;
+  border-radius: 6px;
+}
+
+#fxc-dock .fxc-card-menu button { text-align: start; }
+
+/* Small on-demand explanations in the regular guide. */
+.fxc-guide .fxc-guide-more { margin: 8px 0; }
+.fxc-guide .fxc-guide-more summary { cursor: pointer; color: #e7c78b; }
+.fxc-guide .fxc-stunt-example { white-space: normal; overflow-wrap: anywhere; }
+.fxc-guide .fxc-stunt-example h4 { margin: 0 0 5px; color: #e7c78b; }
+.fxc-guide .fxc-stunt-example p { margin: 4px 0; }
+.fxc-guide a { color: #f0d4a0; text-decoration: underline; }
+
+/* GM-only inline stress editor. */
+.fxc-stress-editor { display: grid; gap: 7px; }
+.fxc-stress-editor p { margin: 0; }
+.fxc-stress-editor-track {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 5px 8px; border-bottom: 1px solid #485161; padding-bottom: 5px;
+}
+.fxc-stress-draft {
+  min-width: 0; display: grid; gap: 8px; padding: 8px;
+  background: #222b38; border: 1px solid #746346; border-radius: 6px;
+}
+.fxc-stress-draft label { display: grid; gap: 4px; }
+.fxc-stress-cells {
+  display: grid; gap: 5px;
+  grid-template-columns: repeat(auto-fit,minmax(min(126px,100%),1fr));
+}
+.fxc-stress-cell { display: flex; min-width: 0; gap: 4px; align-items: center; }
+.fxc-stress-draft input {
+  min-width: 0; width: 100%; color: #f5ecd9; background: #151a25;
+  border: 1px solid #776749; border-radius: 4px; padding: 4px 6px;
+}
+.fxc .fxc-stress-editor button {
+  width: auto !important; height: auto !important; min-width: 0 !important;
+  overflow-wrap: anywhere; white-space: normal; font-size: 12px;
+}
+.fxc .fxc-stress-editor button:disabled { opacity: .5; cursor: default; }
+.fxc-stress-cell [data-drag-stress] { cursor: grab; padding-inline: 3px; color: #e7c78b; }
+.fxc-stress-bin {
+  padding: 3px 6px; border: 1px dashed #8d7b5d;
+  border-radius: 5px; font-size: 12px; color: #e7c78b;
+}
+.fxc-stress-drop-active { color: #fff3e7; background: #783939; }
+.fxc-stress-save { border-top: 1px solid #746346; padding-top: 6px; }
+.fxc .fxc-stress-save [data-action="stress-delete-track"] { color: #ffd2cf; }
+
+#fxc-actor-menu [data-actor-results] {
+  display: grid; gap: 4px; max-height: 36vh; overflow-y: auto;
+}
+#fxc-actor-menu input {
+  display: block; min-width: 0; width: 100%; padding: 5px 7px; color: #f5ecd9;
+  background: #171d28; border: 1px solid #9e8151; border-radius: 4px;
+}
+.fxc-portrait-slot { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.fxc-portrait-slot [data-portrait-drop]:hover { outline: 1px dashed #e7c78b; }
+#fxc-dock { flex-wrap: wrap; max-width: calc(100vw - 85px); }

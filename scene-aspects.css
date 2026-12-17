@@ -1,0 +1,137 @@
+.fxsa-board, #fxsa-overlay {
+  position: fixed;
+  box-sizing: border-box;
+  font: 14px/1.35 Arial,sans-serif;
+  color: #fff;
+}
+.fxsa-board *, #fxsa-overlay * { box-sizing: border-box; }
+.fxsa-board {
+  z-index: 119;
+  top: 108px;
+  left: clamp(8px, 8vw, 75px);
+  width: min(460px, calc(100vw - 24px));
+  max-height: min(76vh, calc(100vh - 16px));
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #8e7c56;
+  border-radius: 8px;
+  background: #15181e;
+  box-shadow: 0 8px 25px #0009;
+  overflow: hidden;
+}
+.fxsa-board > header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  background: #323c4e;
+  padding: 6px 10px;
+}
+.fxsa-body {
+  padding: 10px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.fxsa-body h3 { margin: 4px 0 8px; color: #f0d7a1; font-size: 15px; }
+.fxsa-body h3:not(:first-child) { margin-top: 16px; }
+.fxsa-body form { display: grid; gap: 6px; margin: 8px 0; }
+.fxsa-board textarea {
+  width: 100%; color: #f7f3e7; background: #11151e;
+  border: 1px solid #8e7c56; border-radius: 4px; padding: 6px;
+}
+.fxsa-label { display: grid; gap: 4px; }
+.fxsa-small { margin: 4px 0 8px; color: #d3c7b1; font-size: 12px; }
+.fxsa-inline, .fxsa-tabs, .fxsa-counters, .fxsa-counter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+}
+.fxsa-tabs { margin: 7px 0; }
+.fxsa-subtabs { margin-inline-start: 10px; }
+.fxsa-board button, #fxsa-overlay button {
+  width: auto !important;
+  min-width: 24px;
+  height: auto !important;
+  min-height: 24px;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: inline-block;
+  background: #293040;
+  border: 1px solid #8e7c56;
+  border-radius: 4px;
+  padding: 3px 6px;
+  color: #fff;
+  cursor: pointer;
+}
+.fxsa-board button:hover, #fxsa-overlay button:hover,
+.fxsa-tabs button[aria-pressed="true"] { background: #5b4b30; }
+.fxsa-board button:disabled, #fxsa-overlay button:disabled { opacity: .48; cursor: default; }
+.fxsa-counter > span { margin-inline-end: 2px; }
+.fxsa-counter b { min-width: 1.2em; text-align:center; }
+.fxsa-counter + .fxsa-counter { margin-inline-start: 6px; }
+.fxsa-card, .fxsa-tag {
+  padding: 6px 8px;
+  margin: 5px 0;
+  border: 1px solid #aa9566;
+  border-radius: 5px;
+  background: #050505;
+  min-width: 0;
+}
+.fxsa-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-bottom: 4px; font-weight: 600; }
+.fxsa-card > button { margin-top: 4px; }
+#fxsa-overlay {
+  z-index: calc(var(--z-index-canvas, 0) + 1);
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+#fxsa-overlay .fxsa-tag {
+  pointer-events: auto;
+  position: absolute;
+  width: min(265px, calc(100vw - 12px));
+  margin: 0;
+  max-height: calc(100vh - 12px);
+  overflow: auto;
+  box-shadow: 0 3px 10px #0008;
+}
+#fxsa-overlay .fxsa-tag[hidden] { display: none; }
+.fxsa-tag-head { display: flex; align-items: flex-start; gap: 6px; }
+.fxsa-tag-head .fxsa-text { min-width: 0; }
+.fxsa-grip { flex: 0 0 auto; color: #e7c78b; }
+[data-fxsa-drag] { cursor: grab; touch-action: none; user-select: none; }
+.fxsa-dragging, .fxsa-dragging [data-fxsa-drag] { cursor: grabbing; }
+#fxsa-overlay .fxsa-tag.fxsa-dragging { z-index: 1; }
+#fxsa-overlay .fxsa-counter { font-size: 12px; }
+.fxsa-place {
+  z-index: 1200;
+  position: fixed;
+  inset: 0;
+  cursor: crosshair;
+  background: #0002;
+}
+.fxsa-place-help {
+  position: absolute;
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid #aa9566;
+  border-radius: 6px;
+  background: #15181e;
+  color: #fff;
+  text-align: center;
+  cursor: default;
+}
+
+.fxsa-board-tabs { display:flex; flex-wrap:wrap; gap:6px; padding:8px 10px 0; }
+.fxsa-board-tabs button[aria-pressed=true] { background:#615033; outline:1px solid #e7c78b; }
+.fxsa-board-tabs button[data-fxsa="new"] { margin-inline-start:auto; }
+.fxsa-count { color:#f0d7a1; padding-inline-start:3px; }
+.fxsa-status { color:#f0d7a1; font-size:12px; margin-bottom:3px; }
+.fxsa-card.fxsa-concealed { border-style:dashed; }
+.fxsa-extra { flex-basis:auto; font-size:12px; }
+.fxsa-extra[open] { flex-basis:100%; }
+.fxsa-extra summary { cursor:pointer; padding:4px; }
+.fxsa-tag-head .fxsa-text { flex:1; }
