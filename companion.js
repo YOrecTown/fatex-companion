@@ -423,7 +423,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           : `<span class="fxc-muted">Обновление: ${esc(fate.refresh ?? "—")}</span>`}
       </div>`) : ""}
       ${section("Стресс", gm && state.editStress ? stressEditor(a,state) : stress,
-        gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" ${state.stressDraft ? "disabled" : ""}>
+        gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" title="${state.stressDraft ? "Сохранить настройки и закрыть редактор" : (state.editStress ? "Закрыть редактор стресса" : "Редактировать стресс")}">
           ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}
       ${section("Последствия", consequences, gm ? addButton("consequence", "Последствие") : "")}${details}
       ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
@@ -510,12 +510,16 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   async function editStress(action, state, actor, item, control, resolveActor) {
     if (!game.user.isGM) return;
+    const d = state.stressDraft;
+    const finishEditor = action === "stress-editor" && state.editStress && Boolean(d);
     if (action === "stress-editor") {
-      if (!state.stressDraft) state.editStress = !state.editStress;
-      return;
+      if (!finishEditor) {
+        state.editStress = !state.editStress;
+        return;
+      }
+      action = "stress-save";
     }
     if (!state.editStress) return;
-    const d = state.stressDraft;
     if (d && d.actorUuid !== actor.uuid) { state.stressDraft = null; return; }
     if (action === "stress-new-track" && !d) state.stressDraft = stressDraft(actor);
     else if (action === "stress-open-track" && !d && item?.type === "stress") {
@@ -532,6 +536,15 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       const live = resolveActor();
       if (!live || live.uuid !== d.actorUuid || !game.user.isGM) return;
       const current = d.id ? live.items.get(d.id) : null;
+      const cellLabelBefore = i => d.before.labelType === 1 ? "1" : d.before.labelType === 2 ?
+        (d.before.customLabel.split(" ")[i] || String(i + 1)) : String(i + 1);
+      const sameCells = d.id && (d.renameOnly || (d.before.size === d.cells.length && d.cells.every((cell,i) =>
+        cell.label === cellLabelBefore(i) && cell.checked === Boolean(d.before.value & (1 << i)))));
+      if (action === "stress-save" && sameCells && d.name === d.before.name) {
+        state.stressDraft = null;
+        if (finishEditor) state.editStress = false;
+        return;
+      }
       if (d.id && !sameStress(current, d.before)) return ui.notifications.warn(
         "Шкала изменилась в другом окне. Отмени черновик и открой её снова.");
       if (action === "stress-delete-track") {
@@ -576,6 +589,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         }
       }
       state.stressDraft = null;
+      if (finishEditor) state.editStress = false;
     }
   }
 
@@ -1826,7 +1840,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.6 ready"
+      "FateX Scene Kit 0.6.7 ready"
     );
   }
 
