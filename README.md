@@ -1,4 +1,4 @@
-# FateX Companion
+# FateX Scene Kit
 
 Личные карточки персонажей, доска аспектов сцены и русскоязычный справочник Fate Accelerated для Foundry VTT 14 с системой FateX (`fatex`).
 
