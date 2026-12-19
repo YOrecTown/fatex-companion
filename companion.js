@@ -364,15 +364,13 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   async function rollCardSkill(actor,item,event) {
     if (!allowed(actor) || item?.type!=="skill" || item.system?.disabled===true) return;
-    const sheet=actor.sheet;
-    const roll=sheet?.constructor?.rollSkill ??
-      Object.values(globalThis.CONFIG?.Actor?.sheetClasses?.[actor.type] ?? {}).find(entry=>
-        entry.cls?.name==="CharacterSheet" && typeof entry.cls.rollSkill==="function")?.cls?.rollSkill;
-    if (typeof roll!=="function") {
-      ui.notifications.warn("В этой версии FateX бросок из карточки недоступен. Открой лист персонажа.");
+    // FateX character sheets delegate rolls to the registered SkillItem handler.
+    const handler = globalThis.CONFIG?.FateX?.itemClasses?.skill;
+    if (typeof handler?.rollSkill !== "function") {
+      ui.notifications.warn("Не удалось запустить штатный бросок FateX из карточки.");
       return;
     }
-    await roll({actor},item,event);
+    await handler.rollSkill({actor},item,event);
   }
 
   function render(state, token) {
@@ -2313,7 +2311,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.18 ready"
+      "FateX Scene Kit 0.6.19 ready"
     );
   }
 
