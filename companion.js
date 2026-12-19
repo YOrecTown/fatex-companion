@@ -11,7 +11,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   const cards = new Map();
   const MIN_W = 310, MIN_H = 240;
 
-  let guide = null;
+  let guide = null, unbindGuidePosition = null;
   let tab = "basics";
   let choice = 0;
   let result = 2;
@@ -1893,8 +1893,63 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }
   }
 
+  const guidePositionKey = () => `${NS}:guide-position:${game.world.id}:${game.user.id}`;
+  function moveGuideWindow(el) {
+    const handle=el.querySelector(".fxc-head");
+    const place=({x,y})=>{
+      const r=el.getBoundingClientRect();
+      Object.assign(el.style,{
+        right:"auto",
+        left:clamp(x,0,Math.max(0,innerWidth-r.width))+"px",
+        top:clamp(y,0,Math.max(0,innerHeight-r.height))+"px"
+      });
+    };
+    let saved=null, drag=null;
+    try {
+      const p=JSON.parse(localStorage.getItem(guidePositionKey()));
+      if(Number.isFinite(p?.x)&&Number.isFinite(p?.y)) saved=p;
+    } catch { /* Optional local preference. */ }
+    if(saved) place(saved);
+    bindWindow(el);
+    raiseWindow(el);
+    const resize=()=>{if(saved&&!drag)place(saved);};
+    window.addEventListener("resize",resize);
+    handle.addEventListener("pointerdown",e=>{
+      if(drag||e.button!==0||!e.isPrimary||e.target.closest("button,a,input")) return;
+      const r=el.getBoundingClientRect();
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:r.left,top:r.top,moved:false};
+      handle.setPointerCapture(e.pointerId);
+      e.preventDefault();
+    });
+    const move=e=>{
+      if(drag?.id!==e.pointerId) return;
+      const dx=e.clientX-drag.x,dy=e.clientY-drag.y;
+      if(!drag.moved && Math.hypot(dx,dy)<4) return;
+      drag.moved=true;
+      place({x:drag.left+dx,y:drag.top+dy});
+    };
+    const finish=(e,commit)=>{
+      if(drag?.id!==e.pointerId) return;
+      if(commit) move(e);
+      const old=drag;
+      drag=null;
+      if(!old.moved) return;
+      if(!commit) {place({x:old.left,y:old.top});return;}
+      const r=el.getBoundingClientRect();
+      saved={x:r.left,y:r.top};
+      try {localStorage.setItem(guidePositionKey(),JSON.stringify(saved));} catch {}
+    };
+    handle.addEventListener("pointermove",move);
+    handle.addEventListener("pointerup",e=>finish(e,true));
+    handle.addEventListener("pointercancel",e=>finish(e,false));
+    handle.addEventListener("lostpointercapture",e=>finish(e,false));
+    return ()=>window.removeEventListener("resize",resize);
+  }
+
   function toggleGuide() {
     if (guide) {
+      unbindGuidePosition?.();
+      unbindGuidePosition=null;
       guide.remove();
       guide = null;
       return;
@@ -1904,7 +1959,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     guide.className = "fxc fxc-guide";
 
     guide.innerHTML = `
-      <div class="fxc-head">
+      <div class="fxc-head" title="Потяни за заголовок, чтобы передвинуть справочник">
         <strong>
           📖 FateX Scene Kit · Справочник
         </strong>
@@ -1914,6 +1969,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     `;
 
     document.body.appendChild(guide);
+    unbindGuidePosition=moveGuideWindow(guide);
 
     guide.addEventListener("click", async e => {
       if (e.target.closest("[data-close]")) {
@@ -2472,7 +2528,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.21 ready"
+      "FateX Scene Kit 0.6.22 ready"
     );
   }
 
