@@ -452,9 +452,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }).join("");
 
     const fate = a.system?.fatepoints;
-    state.el.innerHTML = `${header}<main class="fxc-body">
-      <div class="fxc-overview ${portraitOut ? "fxc-portrait-out" : ""}">
-        ${portraitOut ? "" : `<div class="fxc-portrait-slot">
+    const portraitBlock = portraitOut ? "" : `<div class="fxc-portrait-slot">
           ${realPortrait(a) ? `<div class="fxc-portrait-frame">
             <button type="button" class="fxc-portrait-handle" data-portrait-handle
               aria-label="Увеличить или перетащить портрет" title="Щёлкни, чтобы увеличить; перетащи к краю карточки, чтобы закрепить">
@@ -465,10 +463,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           </div>` : `<img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
             ${canUploadPortrait(a) ? 'data-portrait-drop title="Перетащите файл изображения сюда"' : ""}>`}
           ${canUploadPortrait(a) ? '<button type="button" class="fxc-add-item fxc-portrait-select" data-action="pick-portrait" title="Выбрать файл с компьютера">Портрет…</button><input type="file" data-portrait-input hidden accept=".png,.jpg,.jpeg,.webp,.gif">' : ""}
-        </div>`}
-        <div class="fxc-grow">${section("Аспекты", aspects, edit ? addButton("aspect", "Аспект") : "")}</div>
-      </div>
-      <div class="fxc-card-stats ${skills.length ? "" : "fxc-card-stats-single"}"><div>
+        </div>`;
+    const resources = `
       ${fate ? section("Очки судьбы", `<div class="fxc-row">
         ${edit ? '<button type="button" data-action="fate" data-step="-1">−</button>' : ""}
         <strong>${esc(fate.current ?? 0)}</strong>
@@ -478,12 +474,23 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       </div>`) : ""}
       ${section("Стресс", gm && state.editStress ? stressEditor(a,state) : stress,
         gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" title="${state.stressDraft ? "Сохранить настройки и закрыть редактор" : (state.editStress ? "Закрыть редактор стресса" : "Редактировать стресс")}">
-          ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}
-      </div>${skills.length ? `<div data-portrait-skills>
+          ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}`;
+    const skillBlock = skills.length ? `<div data-portrait-skills>
         <h3>Навыки и подходы</h3>
         <div class="fxc-skill-list">${skills.map(i=>skillLine(i,edit)).join("")}</div>
-      </div>` : ""}</div>
-      ${section("Последствия", consequences, gm ? addButton("consequence", "Последствие") : "")}${details}
+      </div>` : "";
+    const aspectBlock = section("Аспекты", aspects, edit ? addButton("aspect", "Аспект") : "");
+    const consequenceBlock = section("Последствия", consequences, gm ? addButton("consequence", "Последствие") : "");
+    const body = portraitOut
+      ? `<div class="fxc-card-reflow ${skills.length ? "" : "fxc-card-reflow-single"}">
+          <div class="fxc-reflow-main">${aspectBlock}${resources}${consequenceBlock}</div>
+          ${skillBlock}
+        </div>`
+      : `<div class="fxc-overview">${portraitBlock}<div class="fxc-grow">${aspectBlock}</div></div>
+        <div class="fxc-card-stats ${skills.length ? "" : "fxc-card-stats-single"}"><div>${resources}</div>${skillBlock}</div>
+        ${consequenceBlock}`;
+    state.el.innerHTML = `${header}<main class="fxc-body">
+      ${body}${details}
       ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
     </main>
     <div class="fxc-grip" data-resize="1" title="Изменить размер у себя"></div>`;
@@ -2117,6 +2124,26 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         align-items: start;
       }
 
+      .fxc.fxc-overlay-card .fxc-card-reflow {
+        display: grid;
+        width: 100%;
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+        gap: 12px;
+        align-items: start;
+      }
+
+      .fxc.fxc-overlay-card .fxc-card-reflow > div { min-width: 0; }
+      .fxc.fxc-overlay-card .fxc-card-reflow.fxc-card-reflow-single {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      @container (max-width: 350px) {
+        .fxc.fxc-overlay-card .fxc-card-reflow {
+          grid-template-columns: minmax(0, 1fr);
+          gap: 4px;
+        }
+      }
+
       .fxc.fxc-overlay-card .fxc-portrait {
         width: 100%;
         height: auto;
@@ -2311,7 +2338,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.19 ready"
+      "FateX Scene Kit 0.6.20 ready"
     );
   }
 
