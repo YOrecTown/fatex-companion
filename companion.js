@@ -149,6 +149,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (!k.startsWith(personalKeyPrefix)) return;
     personalActorIds.delete(k.slice(personalKeyPrefix.length));
     saveOpenActors();
+    cards.get(k)?.portraitNode?.remove();
     cards.get(k)?.el.remove();
     cards.delete(k);
     renderCardMenu();
@@ -267,6 +268,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         top: clamp(d.y * sh, 0, Math.max(0, sh - 50)) + "px",
         width: w + "px", height: "auto", transform: "none"
       });
+      placePortrait(state);
       return;
     }
 
@@ -291,6 +293,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       height: h + "px",
       transform: "none"
     });
+    placePortrait(state);
   }
 
   const section = (title, html, action = "") => action
@@ -362,7 +365,20 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ${token.cardKey ? '<button type="button" data-action="close-personal" title="Закрыть только у себя" aria-label="Закрыть только у себя">×</button>' :
         gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать карточку для всех">×</button>' : ""}
     </header>`;
-    if (state.collapsed) { state.el.innerHTML = header; return; }
+    if (state.collapsed) {
+      state.portraitZoom = false;
+      state.el.innerHTML = header;
+      refreshPortrait(state,a);
+      return;
+    }
+    if (state.portraitZoom && realPortrait(a)) {
+      state.el.innerHTML = `<button type="button" class="fxc-portrait-full" data-portrait-close
+        aria-label="Вернуться к карточке персонажа" title="Щёлкни в любом месте или нажми Esc">
+        <img src="${esc(a.img)}" alt="Портрет: ${name}" draggable="false"><span>↙ К карточке</span></button>`;
+      refreshPortrait(state,a);
+      return;
+    }
+    state.portraitZoom = false;
 
     const aspects = entries(a, "aspect").map(i => itemRow(i,
       `✦ ${fmt(value(i) || i.system?.label || i.name)}`, edit)).join("") ||
@@ -409,8 +425,16 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     state.el.innerHTML = `${header}<main class="fxc-body">
       <div class="fxc-overview">
         <div class="fxc-portrait-slot">
-          <img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
+          ${realPortrait(a) ? `<div class="fxc-portrait-frame">
+            <button type="button" class="fxc-portrait-handle" data-portrait-handle
+              aria-label="Увеличить или перетащить портрет" title="Щёлкни, чтобы увеличить; перетащи к краю карточки, чтобы закрепить">
+              <img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
             ${canUploadPortrait(a) ? 'data-portrait-drop title="Перетащите файл изображения сюда"' : ""}>
+            </button>
+            <button type="button" class="fxc-portrait-zoom" data-portrait-zoom title="Увеличить портрет" aria-label="Увеличить портрет">⤢</button>
+          </div>` : `<img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
+            ${canUploadPortrait(a) ? 'data-portrait-drop title="Перетащите файл изображения сюда"' : ""}>`}
+          ${state.portrait.mode!=="card" ? '<button type="button" class="fxc-add-item" data-portrait-return>Вернуть портрет</button>' : ""}
           ${canUploadPortrait(a) ? '<button type="button" class="fxc-add-item fxc-portrait-select" data-action="pick-portrait" title="Выбрать файл с компьютера">Портрет…</button><input type="file" data-portrait-input hidden accept=".png,.jpg,.jpeg,.webp,.gif">' : ""}
         </div>
         <div class="fxc-grow">${section("Аспекты", aspects, edit ? addButton("aspect", "Аспект") : "")}</div>
@@ -431,6 +455,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     <div class="fxc-grip" data-resize="1" title="Изменить размер у себя"></div>`;
 
     state.el.querySelector(".fxc-body").scrollTop = state.scroll || 0;
+    refreshPortrait(state,a);
   }
 
   function stressSnapshot(item) {
@@ -671,6 +696,174 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (Object.keys(changes).length) await live.update(changes);
   }
 
+  const portraitSides = ["left", "right", "top", "bottom"];
+  const portraitKey = k => localKey(k).replace(":collapsed:", ":portrait:");
+  const portraitDefault = {mode:"card", side:"right", offset:0, size:220, x:16, y:80};
+  const realPortrait = actor => actor?.img && !/(^|\/)mystery-man\.svg(?:[?#]|$)/i.test(actor.img);
+  function portraitLoad(k) {
+    try {
+      const p = JSON.parse(localStorage.getItem(portraitKey(k)));
+      if (p && ["card","dock","float"].includes(p.mode) && portraitSides.includes(p.side) &&
+        ["offset","size","x","y"].every(n => Number.isFinite(p[n]))) return {...p,size:clamp(p.size,140,520)};
+    } catch { /* Optional local preferences. */ }
+    return {...portraitDefault};
+  }
+  function portraitSave(s) {
+    try { localStorage.setItem(portraitKey(s.key), JSON.stringify(s.portrait)); }
+    catch { /* Keep the current layout in memory. */ }
+  }
+  function portraitDock(r,x,y) {
+    const edges = [[r.left-x,"left"],[x-r.right,"right"],[r.top-y,"top"],[y-r.bottom,"bottom"]];
+    const [distance,side] = edges.sort((a,b)=>b[0]-a[0])[0];
+    return distance > 0 ? {side, offset:side === "left" || side === "right" ? y-r.top : x-r.left} : null;
+  }
+  function portraitPoint(x,y) {
+    const c = globalThis.canvas;
+    const q = c?.ready && c.scene?.id && c.canvasCoordinatesFromClient?.({x,y});
+    return q && Number.isFinite(q.x) && Number.isFinite(q.y) ? {scene:c.scene.id,mx:q.x,my:q.y} : {scene:null};
+  }
+  function portraitClient(p) {
+    if (!p.scene) return {x:p.x,y:p.y};
+    const c = globalThis.canvas;
+    return c?.ready && c.scene?.id === p.scene
+      ? c.clientCoordinatesFromCanvas?.({x:p.mx,y:p.my}) : null;
+  }
+  function placePortrait(s) {
+    const node=s.portraitNode;
+    if (!node) return;
+    const p=s.portrait, drag=s.portraitDrag, r=s.el.getBoundingClientRect();
+    const floating=p.mode==="float", preview=drag?.started;
+    node.hidden=!s.portraitSrc || (!preview && (p.mode==="card" || (s.collapsed && !floating) || s.portraitZoom));
+    if (node.hidden) return;
+    const dock=preview ? (!floating && drag.dock) : (floating ? null : p);
+    const gap=8, vw=innerWidth, vh=innerHeight;
+    let width=Math.min(p.size, Math.max(100,vw-16));
+    let x,y;
+    if (dock) {
+      const room={left:r.left,right:vw-r.right,top:r.top,bottom:vh-r.bottom}[dock.side]-gap*2;
+      if (dock.side==="left" || dock.side==="right") width=Math.min(width,Math.max(108,room));
+      node.style.width=width+"px";
+      const image=node.querySelector("img");
+      image.style.maxHeight="";
+      const height=node.offsetHeight;
+      x=dock.side==="left" ? r.left-width-gap : dock.side==="right" ? r.right+gap : r.left+dock.offset-32;
+      y=dock.side==="top" ? r.top-height-gap : dock.side==="bottom" ? r.bottom+gap : r.top+dock.offset-26;
+      if (dock.side==="top" || dock.side==="bottom") {
+        image.style.maxHeight=Math.max(36,room-(height-image.offsetHeight))+"px";
+        if (dock.side==="top") y=r.top-node.offsetHeight-gap;
+      }
+    } else {
+      node.querySelector("img").style.maxHeight="";
+      node.style.width=width+"px";
+      const q=preview ? {x:drag.x-drag.dx,y:drag.y-drag.dy} : portraitClient(p);
+      if (!q || !Number.isFinite(q.x) || !Number.isFinite(q.y) ||
+        (!preview && p.scene && (q.x>vw || q.y>vh || q.x+width<0 || q.y+node.offsetHeight<0))) {
+        node.hidden=true;
+        return;
+      }
+      ({x,y}=q);
+    }
+    node.style.left=clamp(x,4,Math.max(4,vw-width-4))+"px";
+    node.style.top=clamp(y,4,Math.max(4,vh-node.offsetHeight-4))+"px";
+    if (!floating) node.style.zIndex=s.el.style.zIndex || "105";
+  }
+  function refreshPortrait(s,a) {
+    const node=s.portraitNode;
+    s.portraitSrc=realPortrait(a) ? a.img : "";
+    if (!node) return;
+    const img=node.querySelector("img");
+    if (s.portraitSrc && img.getAttribute("src")!==s.portraitSrc) img.src=s.portraitSrc;
+    if (!s.portraitSrc) img.removeAttribute("src");
+    const floating=s.portrait.mode==="float";
+    node.querySelector("[data-detach]").hidden=floating || s.portrait.mode!=="dock";
+    node.querySelector("label").hidden=!floating;
+    node.querySelector("input").value=s.portrait.size;
+    placePortrait(s);
+  }
+
+  function bindPortrait(s) {
+    const node=document.createElement("aside");
+    node.className="fxc fxc-portrait-panel";
+    node.setAttribute("aria-label","Личный портрет персонажа");
+    node.hidden=true;
+    node.innerHTML='<img alt="Портрет персонажа" draggable="false" data-portrait-handle>'+
+      '<div class="fxc-portrait-controls"><button type="button" data-detach>Открепить</button>'+
+      '<button type="button" data-return>В карточку</button>'+
+      '<label>Размер <input type="range" min="140" max="520" step="10" aria-label="Размер портрета"></label></div>';
+    s.portraitNode=node;
+    document.body.appendChild(node);
+    bindWindow(node);
+    const live=()=>sceneToken(s.key)?.actor;
+    const redraw=()=>{const t=sceneToken(s.key);if(t?.actor) render(s,t);};
+    const returnToCard=()=>{s.portrait.mode="card";portraitSave(s);redraw();};
+    const zoom=(open,focus)=> {
+      if(open && !realPortrait(live())) return;
+      s.portraitZoom=open;
+      redraw();
+      if(focus) s.el.querySelector(open ? "[data-portrait-close]" : "[data-portrait-zoom]")?.focus({preventScroll:true});
+    };
+    s.el.addEventListener("click",e=>{
+      if(e.target.closest("[data-portrait-close]")) {zoom(false,true);return;}
+      if(e.target.closest("[data-portrait-zoom]") ||
+        (e.detail===0 && e.target.closest("[data-portrait-handle]"))) {zoom(true,true);return;}
+      if(e.target.closest("[data-portrait-return]")) returnToCard();
+    });
+    s.el.addEventListener("keydown",e=>{
+      if(e.key==="Escape" && s.portraitZoom) {e.preventDefault();e.stopPropagation();zoom(false,true);}
+    });
+    node.addEventListener("click",e=>{
+      if(e.target.closest("[data-return]")) returnToCard();
+      if(!e.target.closest("[data-detach]") || s.portrait.mode!=="dock") return;
+      const {left:x,top:y}=node.getBoundingClientRect();
+      Object.assign(s.portrait,{mode:"float",x,y,...portraitPoint(x,y)});
+      portraitSave(s);redraw();raiseWindow(node);
+    });
+    node.querySelector("input").addEventListener("input",e=>{
+      s.portrait.size=Number(e.target.value);placePortrait(s);
+    });
+    node.querySelector("input").addEventListener("change",()=>portraitSave(s));
+    node.querySelector("img").addEventListener("load",()=>placePortrait(s));
+
+    for(const host of [s.el,node]) {
+      host.addEventListener("pointerdown",e=>{
+        if(e.button!==0 || !e.isPrimary || s.portraitDrag || !e.target.closest("[data-portrait-handle]") || !realPortrait(live())) return;
+        const x=e.clientX,y=e.clientY,r=node.getBoundingClientRect();
+        s.portraitDrag={id:e.pointerId,x,y,sx:x,sy:y,dx:s.portrait.mode==="float"?x-r.left:32,
+          dy:s.portrait.mode==="float"?y-r.top:26,started:false,dock:null,fromCard:host===s.el};
+        host.setPointerCapture(e.pointerId);
+        e.preventDefault();
+      });
+      const move=e=>{
+        const d=s.portraitDrag;
+        if(!d || d.id!==e.pointerId) return;
+        d.x=e.clientX;d.y=e.clientY;
+        if(!d.started && Math.hypot(d.x-d.sx,d.y-d.sy)<6) return;
+        d.started=true;
+        d.dock=portraitDock(s.el.getBoundingClientRect(),d.x,d.y);
+        node.querySelector("img").style.maxHeight="";
+        placePortrait(s);
+        if(s.portrait.mode==="float") raiseWindow(node);
+      };
+      host.addEventListener("pointermove",move);
+      const finish=(e,save)=>{
+        const d=s.portraitDrag;
+        if(!d || d.id!==e.pointerId) return;
+        if(save) move(e);
+        s.portraitDrag=null;
+        if(!save || !realPortrait(live())) {placePortrait(s);return;}
+        if(!d.started) {if(d.fromCard) zoom(true,true);return;}
+        if(s.portrait.mode==="float"){
+          const r=node.getBoundingClientRect();const x=r.left,y=r.top;
+          Object.assign(s.portrait,{x,y,...portraitPoint(x,y)});
+        } else if(d.dock) Object.assign(s.portrait,{mode:"dock",...d.dock});
+        portraitSave(s);redraw();
+      };
+      host.addEventListener("pointerup",e=>finish(e,true));
+      host.addEventListener("pointercancel",e=>finish(e,false));
+      host.addEventListener("lostpointercapture",e=>finish(e,false));
+    }
+  }
+
   function addCard(token) {
     const k = key(token);
     const el = document.createElement("section");
@@ -679,7 +872,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       "fxc fxc-scene fxc-overlay-card";
 
     const state = {
-      el,
+      el, key:k, portrait:portraitLoad(k), portraitZoom:false,
       cfg: token.cardKey ? {...normalize(), x:0.14+(cards.size%6)*0.035, y:0.14+(cards.size%6)*0.04} : normalize(config(token)),
       localCfg: readPersonalLayout(k),
       preview: null,
@@ -696,6 +889,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     document.body.appendChild(el);
     bindWindow(el);
     raiseWindow(el);
+    bindPortrait(state);
 
     position(state);
     render(state, token);
@@ -1055,6 +1249,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     for (const [k, s] of cards) {
       if (!active.has(k)) {
+        s.portraitNode?.remove();
         s.el.remove();
         cards.delete(k);
       }
@@ -1989,6 +2184,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     sync();
 
     Hooks.on("canvasReady", sync);
+    Hooks.on("canvasPan", () => {
+      for (const s of cards.values()) if (s.portrait.mode === "float") placePortrait(s);
+    });
     Hooks.on("createActor", sync);
     Hooks.on("deleteActor", actor => {
       if (personalActorIds.delete(actor.id)) saveOpenActors();
@@ -2033,7 +2231,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.14 ready"
+      "FateX Scene Kit 0.6.16 ready"
     );
   }
 
