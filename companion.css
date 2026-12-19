@@ -396,3 +396,34 @@
   position:absolute; right:8px; top:8px; padding:3px 8px; border-radius:4px;
   background:#101620ea; color:#fff9e8;
 }
+
+/* Keep portrait controls in the card flow even under Foundry's fixed-height buttons. */
+.fxc.fxc-overlay-card .fxc-portrait-frame button.fxc-portrait-handle {
+  display:block !important; height:auto !important; min-height:0 !important; max-height:none !important;
+  padding:0 !important; margin:0; line-height:0 !important;
+}
+.fxc.fxc-overlay-card .fxc-portrait-frame .fxc-portrait {
+  display:block; margin:0 auto; aspect-ratio:auto; pointer-events:auto;
+}
+.fxc.fxc-overlay-card button.fxc-portrait-full {
+  height:100% !important; max-height:none !important; min-height:0 !important;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.fxc-portrait-full img {display:block; min-width:0; max-width:100%; max-height:100%;}
+.fxc.fxc-overlay-card .fxc-portrait-place {padding:0; border:0; width:100%;}
+.fxc.fxc-overlay-card .fxc-portrait-place > summary {font-size:11px; line-height:1.3;}
+.fxc-portrait-choices {display:flex; flex-wrap:wrap; gap:4px;}
+.fxc-card-stats {display:grid; grid-template-columns:minmax(0,1.08fr) minmax(0,1fr); gap:12px; align-items:start;}
+.fxc-card-stats > div {min-width:0;}
+.fxc-skill-list {display:grid; gap:4px;}
+.fxc.fxc-overlay-card .fxc-skill-row {
+  display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center;
+  gap:7px; padding:3px 6px; min-width:0; width:100%; height:auto !important;
+  font-size:12px; line-height:1.3; text-align:start; white-space:normal;
+}
+.fxc-skill-row b {color:#ebc887; white-space:nowrap; font-variant-numeric:tabular-nums;}
+@container (max-width: 350px) {
+  .fxc-card-stats {grid-template-columns:minmax(0,1fr); gap:3px;}
+}
+
+.fxc-card-stats-single {grid-template-columns:minmax(0, 1fr);}

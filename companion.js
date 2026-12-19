@@ -346,6 +346,14 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }));
   }
 
+  function skillLine(i, editable) {
+    const rank = i.system?.rank;
+    const label = rank == null || rank === "" ? "—" : (/^\d+$/.test(String(rank)) && Number(rank)>0 ? "+"+rank : rank);
+    const contents = `<span>${esc(i.name)}</span><b>${esc(label)}</b>`;
+    return editable ? `<button type="button" class="fxc-skill-row" data-action="edit" data-id="${esc(i.id)}">${contents}</button>`
+      : `<div class="fxc-skill-row">${contents}</div>`;
+  }
+
   function render(state, token) {
     const a = token.actor;
     if (!a) return;
@@ -408,8 +416,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       </div>`;
     }).join("") || '<p class="fxc-muted">Шкал стресса нет</p>';
 
+    const skills = entries(a,"skill");
     const details = [
-      ["Навыки и подходы", "skill"], ["Трюки", "stunt"], ["Дополнения", "extra"]
+      ["Трюки", "stunt"], ["Дополнения", "extra"]
     ].map(([label, type]) => {
       const group = entries(a, type);
       if (!group.length) return "";
@@ -434,11 +443,19 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
             <button type="button" class="fxc-portrait-zoom" data-portrait-zoom title="Увеличить портрет" aria-label="Увеличить портрет">⤢</button>
           </div>` : `<img class="fxc-portrait" src="${esc(a.img || "icons/svg/mystery-man.svg")}" alt="Портрет" draggable="false"
             ${canUploadPortrait(a) ? 'data-portrait-drop title="Перетащите файл изображения сюда"' : ""}>`}
+          ${realPortrait(a) ? `<details class="fxc-portrait-place">
+            <summary>Положение портрета</summary>
+            <div class="fxc-portrait-choices">
+              ${[["left","Слева"],["right","Справа"],["top","Сверху"],["bottom","Снизу"],["map","На карту"],["card","В карточку"]].map(([value,label])=>
+                `<button type="button" class="fxc-add-item" data-portrait-place="${value}">${label}</button>`).join("")}
+            </div>
+          </details>` : ""}
           ${state.portrait.mode!=="card" ? '<button type="button" class="fxc-add-item" data-portrait-return>Вернуть портрет</button>' : ""}
           ${canUploadPortrait(a) ? '<button type="button" class="fxc-add-item fxc-portrait-select" data-action="pick-portrait" title="Выбрать файл с компьютера">Портрет…</button><input type="file" data-portrait-input hidden accept=".png,.jpg,.jpeg,.webp,.gif">' : ""}
         </div>
         <div class="fxc-grow">${section("Аспекты", aspects, edit ? addButton("aspect", "Аспект") : "")}</div>
       </div>
+      <div class="fxc-card-stats ${skills.length ? "" : "fxc-card-stats-single"}"><div>
       ${fate ? section("Очки судьбы", `<div class="fxc-row">
         ${edit ? '<button type="button" data-action="fate" data-step="-1">−</button>' : ""}
         <strong>${esc(fate.current ?? 0)}</strong>
@@ -449,6 +466,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ${section("Стресс", gm && state.editStress ? stressEditor(a,state) : stress,
         gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" title="${state.stressDraft ? "Сохранить настройки и закрыть редактор" : (state.editStress ? "Закрыть редактор стресса" : "Редактировать стресс")}">
           ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}
+      </div>${skills.length ? `<div data-portrait-skills>
+        <h3>Навыки и подходы</h3>
+        <div class="fxc-skill-list">${skills.map(i=>skillLine(i,edit)).join("")}</div>
+      </div>` : ""}</div>
       ${section("Последствия", consequences, gm ? addButton("consequence", "Последствие") : "")}${details}
       ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
     </main>
@@ -715,7 +736,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function portraitDock(r,x,y) {
     const edges = [[r.left-x,"left"],[x-r.right,"right"],[r.top-y,"top"],[y-r.bottom,"bottom"]];
     const [distance,side] = edges.sort((a,b)=>b[0]-a[0])[0];
-    return distance > 0 ? {side, offset:side === "left" || side === "right" ? y-r.top : x-r.left} : null;
+    return distance >= -14 ? {side, offset:side === "left" || side === "right" ? y-r.top : x-r.left} : null;
   }
   function portraitPoint(x,y) {
     const c = globalThis.canvas;
@@ -806,6 +827,24 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if(e.target.closest("[data-portrait-close]")) {zoom(false,true);return;}
       if(e.target.closest("[data-portrait-zoom]") ||
         (e.detail===0 && e.target.closest("[data-portrait-handle]"))) {zoom(true,true);return;}
+      const where=e.target.closest("[data-portrait-place]")?.dataset.portraitPlace;
+      if (where && realPortrait(live())) {
+        if (where==="card") {returnToCard();return;}
+        if (where==="map") {
+          const r=s.el.getBoundingClientRect();
+          const pan=s.portraitNode;
+          const visible=!pan.hidden;
+          const b=visible ? pan.getBoundingClientRect() : r;
+          const x=visible ? b.left : clamp(b.right+12,4,Math.max(4,innerWidth-s.portrait.size-8));
+          const y=clamp(b.top,4,Math.max(4,innerHeight-120));
+          Object.assign(s.portrait,{mode:"float",x,y,...portraitPoint(x,y)});
+        } else if (portraitSides.includes(where)) {
+          Object.assign(s.portrait,{mode:"dock",side:where,offset:where==="top"||where==="bottom"?32:26});
+        }
+        portraitSave(s);redraw();
+        if (where==="map") raiseWindow(node);
+        return;
+      }
       if(e.target.closest("[data-portrait-return]")) returnToCard();
     });
     s.el.addEventListener("keydown",e=>{
@@ -2231,7 +2270,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.16 ready"
+      "FateX Scene Kit 0.6.17 ready"
     );
   }
 
