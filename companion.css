@@ -443,3 +443,33 @@
   width:32px!important; height:auto!important; min-width:0!important; padding:2px;
   display:grid; place-items:center; color:#f2d89f;
 }
+
+/* Font choices affect only FateX character UI on this client. */
+html.fxc-use-card-font .fxc.fxc-overlay-card,
+html.fxc-use-card-font .fxc-editor,
+html.fxc-use-card-font .fxc-editor :is(input,textarea) {
+  font-family:var(--fxc-personal-body,Arial,sans-serif) !important;
+}
+html.fxc-use-card-font .fxc.fxc-overlay-card :is(h3,summary,.fxc-head strong) {
+  font-family:var(--fxc-personal-heading,Arial,sans-serif) !important;
+}
+html.fxc-use-sheet-font .fxc-fatex-character,
+html.fxc-use-sheet-font .fxc-fatex-character :is(p,label,summary,li,blockquote,textarea,input:not([type="checkbox"]):not([type="radio"])) {
+  font-family:var(--fxc-personal-body,Arial,sans-serif) !important;
+}
+html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) {
+  font-family:var(--fxc-personal-heading,Arial,sans-serif) !important;
+}
+.fxc-fonts {top:110px; left:clamp(8px,8vw,95px); width:min(440px,calc(100vw - 24px)); max-height:calc(100vh - 120px); overflow:auto; z-index:123;}
+.fxc-fonts .fxc-head {cursor:default;}
+.fxc-font-form {display:grid; gap:10px; padding:12px;}
+.fxc-font-picks {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;}
+.fxc-font-form label {min-width:0;}
+.fxc-font-form label[hidden],.fxc-font-form [hidden] {display:none!important;}
+.fxc-font-form :is(select,input:not([type="checkbox"]),textarea) {width:100%; min-width:0; max-width:100%; color:#f1ecdf; background:#141b25; border:1px solid #78694f; border-radius:4px;}
+.fxc-font-form fieldset {margin:0; border:1px solid #78694f; display:flex; flex-wrap:wrap; gap:8px; padding:6px; min-width:0;}
+.fxc-font-preview {display:grid; gap:6px; background:#252d3a; padding:8px; border-radius:4px;}
+.fxc-font-preview strong {font:700 17px/1.35 var(--fxc-preview-heading,Arial,sans-serif); overflow-wrap:anywhere;}
+.fxc-font-preview textarea {font:15px/1.45 var(--fxc-preview-body,Arial,sans-serif); padding:4px;}
+.fxc-font-form [data-font-error] {color:#ffd39e; margin:0;}
+@media (max-width:455px) {.fxc-font-picks {grid-template-columns:1fr;}.fxc-fonts {left:8px;}}

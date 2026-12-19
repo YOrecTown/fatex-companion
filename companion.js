@@ -99,6 +99,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const root = html?.querySelectorAll ? html : html?.[0] ?? app.element;
     if (!root?.querySelectorAll) return;
     mountedSheets.set(app, root);
+    if(doc.documentName==="Actor" && doc.type==="character") {
+      const desk=root.matches?.(".fatex-desk") ? root : root.querySelector(".fatex-desk");
+      desk?.classList.add("fxc-fatex-character");
+    }
     maskSheet(root, doc);
   }
 
@@ -1998,6 +2002,132 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     renderGuide();
   }
 
+  const fontLibrary = [
+    ["default", "По умолчанию", "Arial"],
+    ["segoe", "Segoe UI · современный", "Segoe UI"],
+    ["verdana", "Verdana · широкий", "Verdana"],
+    ["trebuchet", "Trebuchet MS · мягкий", "Trebuchet MS"],
+    ["georgia", "Georgia · книжный", "Georgia"],
+    ["cambria", "Cambria · строгий", "Cambria"],
+    ["constantia", "Constantia · литературный", "Constantia"],
+    ["palatino", "Palatino Linotype · рукописный оттенок", "Palatino Linotype"],
+    ["times", "Times New Roman · классический", "Times New Roman"],
+    ["consolas", "Consolas · моноширинный", "Consolas"],
+    ["custom", "Свой установленный шрифт", ""]
+  ];
+  const fontKey = () => `${NS}:fonts:${game.world.id}:${game.user.id}`;
+  const defaultFonts = {body:"default",heading:"default",custom:"",cards:true,sheets:false};
+  const cleanFontName = name => /^[\p{L}\p{M}\p{N} ._-]{1,70}$/u.test(name) ? name : "";
+  let personalFonts = {...defaultFonts};
+  let fontPanel = null;
+
+  function normalizeFonts(value) {
+    const isPreset = id => fontLibrary.some(([key])=>key===id);
+    return {
+      body:isPreset(value?.body) ? value.body : "default",
+      heading:isPreset(value?.heading) ? value.heading : "default",
+      custom:cleanFontName(String(value?.custom ?? "").trim()),
+      cards:value?.cards!==false,
+      sheets:value?.sheets===true
+    };
+  }
+  function fontStack(id, custom) {
+    const family = id==="custom" ? cleanFontName(custom) : fontLibrary.find(([key])=>key===id)?.[2];
+    return family && id!=="default" ? `"${family}", Arial, sans-serif` : "Arial, sans-serif";
+  }
+  function loadFonts() {
+    try { personalFonts=normalizeFonts(JSON.parse(localStorage.getItem(fontKey()))); }
+    catch { personalFonts={...defaultFonts}; }
+  }
+  function applyFonts() {
+    const root=document.documentElement;
+    const set=(part,id)=>root.style.setProperty("--fxc-personal-"+part,fontStack(id,personalFonts.custom));
+    set("body",personalFonts.body);set("heading",personalFonts.heading);
+    root.classList.toggle("fxc-use-card-font",personalFonts.cards);
+    root.classList.toggle("fxc-use-sheet-font",personalFonts.sheets &&
+      (personalFonts.body!=="default" || personalFonts.heading!=="default"));
+  }
+
+  function toggleFonts() {
+    const launcher=document.querySelector('#fxc-dock [data-action="fonts"]');
+    if(fontPanel) {
+      fontPanel.remove();fontPanel=null;
+      launcher?.setAttribute("aria-expanded","false");
+      launcher?.focus({preventScroll:true});
+      return;
+    }
+    const panel=document.createElement("section");
+    fontPanel=panel;
+    panel.id="fxc-fonts";
+    panel.className="fxc fxc-fonts";
+    panel.setAttribute("role","dialog");
+    panel.setAttribute("aria-labelledby","fxc-font-title");
+    const options=(value,custom)=>fontLibrary.map(([key,label])=>
+      `<option value="${key}" ${value===key?"selected":""} style='font-family:${esc(fontStack(key,custom))}'>${label}</option>`).join("");
+    panel.innerHTML=`
+      <header class="fxc-head"><strong id="fxc-font-title">Шрифты FateX</strong><button type="button" data-font-close aria-label="Закрыть">×</button></header>
+      <form class="fxc-font-form">
+        <div class="fxc-font-picks">
+          <label>Основной текст<select name="body">${options(personalFonts.body,personalFonts.custom)}</select></label>
+          <label>Заголовки<select name="heading">${options(personalFonts.heading,personalFonts.custom)}</select></label>
+        </div>
+        <label data-custom-font hidden>Название шрифта, установленного на твоём компьютере
+          <input name="custom" maxlength="70" value="${esc(personalFonts.custom)}" placeholder="Например, PT Serif">
+        </label>
+        <fieldset><legend>Где применять</legend>
+          <label><input type="checkbox" name="cards" ${personalFonts.cards?"checked":""}> Карточки модуля</label>
+          <label><input type="checkbox" name="sheets" ${personalFonts.sheets?"checked":""}> Листы персонажей FateX</label>
+        </fieldset>
+        <div class="fxc-font-preview">
+          <strong>Мэриголд Торн · Аспекты</strong>
+          <textarea rows="2" aria-label="Текст для предпросмотра">Женщина-учёный в мире чудовищ. Быстрый +2, Внимательный +3.</textarea>
+        </div>
+        <p class="fxc-small">Настройка только для тебя. Если шрифт не установлен, будет использован обычный.</p>
+        <p data-font-error aria-live="polite" hidden></p>
+        <div class="fxc-row"><button type="submit">Применить</button><button type="button" data-font-reset>Сбросить</button></div>
+      </form>`;
+    document.body.appendChild(panel);
+    bindWindow(panel);raiseWindow(panel);
+    launcher?.setAttribute("aria-expanded","true");
+    const form=panel.querySelector("form"), controls=form.elements;
+    const getDraft=()=>({
+      body:controls.body.value,heading:controls.heading.value,custom:controls.custom.value.trim(),
+      cards:controls.cards.checked,sheets:controls.sheets.checked
+    });
+    const preview=()=>{
+      const values=getDraft(), p=panel.querySelector(".fxc-font-preview");
+      const custom=values.body==="custom" || values.heading==="custom";
+      panel.querySelector("[data-custom-font]").hidden=!custom;
+      p.style.setProperty("--fxc-preview-body",fontStack(values.body,values.custom));
+      p.style.setProperty("--fxc-preview-heading",fontStack(values.heading,values.custom));
+      panel.querySelector("[data-font-error]").hidden=true;
+    };
+    form.addEventListener("input",preview);
+    form.addEventListener("change",preview);
+    form.addEventListener("submit",e=>{
+      e.preventDefault();
+      const values=getDraft();
+      if((values.body==="custom" || values.heading==="custom")&&!cleanFontName(values.custom)) {
+        const warning=panel.querySelector("[data-font-error]");
+        warning.textContent="Укажи название шрифта. Подойдут буквы, цифры, пробел, точка, дефис и подчёркивание.";
+        warning.hidden=false;controls.custom.focus();return;
+      }
+      personalFonts=normalizeFonts(values);
+      try { localStorage.setItem(fontKey(),JSON.stringify(personalFonts)); } catch {}
+      applyFonts();toggleFonts();
+    });
+    panel.querySelector("[data-font-reset]").addEventListener("click",()=>{
+      controls.body.value=controls.heading.value="default";
+      controls.custom.value="";controls.cards.checked=true;controls.sheets.checked=false;
+      preview();
+    });
+    panel.querySelector("[data-font-close]").addEventListener("click",toggleFonts);
+    panel.addEventListener("keydown",e=>{
+      if(e.key==="Escape"){e.preventDefault();e.stopPropagation();toggleFonts();}
+    });
+    preview();controls.body.focus({preventScroll:true});
+  }
+
   function dock() {
     if (document.getElementById("fxc-dock")) {
       return;
@@ -2010,6 +2140,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       <button type="button" data-action="guide">
         📖 Fate
       </button>
+      <button type="button" data-action="fonts" aria-expanded="false" aria-haspopup="dialog">Шрифты</button>
       <button type="button" data-action="personal-menu" aria-expanded="false"
         aria-controls="fxc-card-menu">Мои окна</button>
       <div id="fxc-card-menu" class="fxc-card-menu" hidden></div>
@@ -2050,6 +2181,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       const control = e.target.closest("[data-action]");
       const a = control?.dataset.action;
       if (a === "guide") toggleGuide();
+      if (a === "fonts") toggleFonts();
       if (a === "card") {
         setMenu("fxc-actor-menu",actorPicker.hidden);
         setMenu("fxc-card-menu",false);
@@ -2286,6 +2418,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (game.system.id !== "fatex") return;
 
     css();
+    loadFonts();
+    applyFonts();
     dock();
     loadOpenActors();
     sync();
@@ -2338,7 +2472,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.20 ready"
+      "FateX Scene Kit 0.6.21 ready"
     );
   }
 
