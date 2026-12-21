@@ -496,7 +496,13 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 /* Shared tabletop character cards and visible Fate-point chips. */
 .fxc.fxc-shared-card {border-color:#d6b66e;}
 .fxc.fxc-shared-card [data-action="share-card"][aria-pressed="true"] {background:#735b36;color:#fff4d5;}
-.fxc.fxc-shared-card .fxc-head {flex-wrap:wrap;}
+.fxc.fxc-overlay-card .fxc-head {flex-wrap:wrap;}
+.fxc.fxc-overlay-card .fxc-head strong {min-width:80px;}
+.fxc.fxc-overlay-card .fxc-close-card {background:#59383b; border-color:#a86a6b; flex-shrink:0!important;}
+.fxc.fxc-overlay-card .fxc-close-card:hover {background:#80454c;}
+.fxc-card-menu-row {display:flex;gap:4px;align-items:stretch;}
+#fxc-dock .fxc-card-menu-row button:first-child {flex:1;min-width:0;white-space:normal;}
+#fxc-dock .fxc-card-menu-row button:last-child:not(:first-child) {flex:0 0 auto;white-space:nowrap;}
 .fxc.fxc-shared-card .fxc-head strong {min-width:100px;}
 .fxc-chip-inline {margin:5px 0;}
 .fxc-chip-visual {display:flex; align-items:center; flex-wrap:wrap; gap:4px; max-width:100%; min-height:26px;}

@@ -152,27 +152,47 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     catch { /* Local choices still work without persistent storage. */ }
   }
 
+  // A published card can be hidden locally without withdrawing it for other clients.
+  // Keep the choice per user and per scene so a document refresh cannot reopen it.
+  const closedMemory=new Set();
+  const closedCardKey=k=>localKey(k).replace(":collapsed:",":closed-card:")+":"+(activeScene()?.id??"no-scene");
+  function locallyClosed(k){
+    const id=closedCardKey(k);
+    if(closedMemory.has(id))return true;
+    try{return localStorage.getItem(id)==="1";}catch{return false;}
+  }
+  function setCardClosed(k,value){
+    const id=closedCardKey(k);
+    if(value)closedMemory.add(id);else closedMemory.delete(id);
+    try{if(value)localStorage.setItem(id,"1");else localStorage.removeItem(id);}catch{}
+  }
   function openActorCard(id) {
-    const source = personalSource(id);
+    const source = publishedSource(id) ?? personalSource(id);
     if (!source) return;
-    if (!personalActorIds.has(id)) { personalActorIds.add(id); saveOpenActors(); }
+    if (personalSource(id) && !personalActorIds.has(id)) {personalActorIds.add(id);saveOpenActors();}
+    setCardClosed(source.cardKey,false);
     const s = cards.get(source.cardKey);
     if (s) setCollapsed(source.cardKey,false);
     else {
       saveCollapsed(source.cardKey,false);
       addCard(source);
     }
-    renderCardMenu();
+    renderCardMenu();actorMenu();
   }
-
-  function closeActorCard(k) {
-    if (!k.startsWith(personalKeyPrefix)) return;
-    personalActorIds.delete(k.slice(personalKeyPrefix.length));
-    saveOpenActors();
-    if (cards.get(k)?.shared) {sync();return;}
-    removeCardNodes(cards.get(k));
-    cards.delete(k);
-    renderCardMenu();
+  function closeCard(k) {
+    const s=cards.get(k);
+    if(!s)return;
+    if(s.busy||s.sharedWrite||s.cardDrag){ui.notifications.warn("Подождите завершения изменения карточки.");return;}
+    if(k.startsWith(personalKeyPrefix)){
+      personalActorIds.delete(k.slice(personalKeyPrefix.length));saveOpenActors();
+    }
+    if(s.shared||!k.startsWith(personalKeyPrefix))setCardClosed(k,true);
+    removeCardNodes(s);cards.delete(k);renderCardMenu();actorMenu();
+  }
+  function restoreCard(k){
+    if(k.startsWith(personalKeyPrefix))return openActorCard(k.slice(personalKeyPrefix.length));
+    const t=sceneToken(k);if(!t?.actor||!config(t))return;
+    setCardClosed(k,false);saveCollapsed(k,false);sync();
   }
 
   function actorMenu() {
@@ -181,7 +201,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const search = menu.querySelector("input").value.trim().toLocaleLowerCase();
     const results = menu.querySelector("[data-actor-results]");
     results.replaceChildren();
-    const candidates = Array.from(game.actors?.contents ?? [], a => personalSource(a.id))
+    const candidates = Array.from(new Set([...(game.actors?.contents??[]).map(a=>a.id),...Object.keys(sharedActors())]), id => publishedSource(id)??personalSource(id))
       .filter(Boolean)
       .sort((a,b) => Number(allowed(b.actor))-Number(allowed(a.actor)) ||
         a.actor.name.localeCompare(b.actor.name));
@@ -191,8 +211,15 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       button.type = "button";
       button.dataset.action = "open-actor";
       button.dataset.actorId = actor.id;
-      button.textContent = actor.name + (allowed(actor) ? "" : " · просмотр");
-      results.append(button);
+      const k=personalKeyPrefix+actor.id, opened=cards.has(k);
+      button.textContent = actor.name + (allowed(actor) ? "" : " · просмотр") + (opened?" · открыта":"");
+      button.title=opened?"Развернуть карточку":"Открыть карточку";
+      const row=document.createElement("div");row.className="fxc-card-menu-row";row.append(button);
+      if(opened){
+        const c=document.createElement("button");c.type="button";c.dataset.action="close-window";c.dataset.key=k;
+        c.textContent="× Закрыть";c.title="Закрыть только у себя";row.append(c);
+      }
+      results.append(row);
     }
     if (!results.childElementCount) results.textContent = search
       ? "Нет совпадений." : "Нет доступных листов. Мастер может дать доступ к листу.";
@@ -412,6 +439,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const anchor=gm && state.shared ? `<button type="button" data-action="card-anchor" title="${map?"Сохранить положение относительно экрана":"Закрепить в этой точке карты"}">${map?"К экрану":"К карте"}</button>` : "";
     const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общая карточка: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
       <strong title="${name}">${name}</strong>
+      <button type="button" class="fxc-close-card" data-action="close-personal" title="Закрыть карточку только у себя" aria-label="Закрыть карточку">${state.collapsed?"×":"× Закрыть"}</button>
       ${pin}${anchor}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
       ${map? `<span data-anchor-edge ${state.anchorEdge?"":"hidden"} title="Точка закрепления за краем экрана">${state.anchorEdge??""}</span>` : ""}
       ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
@@ -420,8 +448,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ${!state.collapsed && state.localCfg && !state.shared ? '<button type="button" data-action="reset-layout" title="Сбросить положение и размер у себя" aria-label="Сбросить положение и размер у себя">↺</button>' : ""}
       <button type="button" data-action="collapse" aria-expanded="${!state.collapsed}"
         title="${state.collapsed ? "Развернуть у себя" : "Свернуть у себя"}">${state.collapsed ? "▣" : "−"}</button>
-      ${token.cardKey && !state.shared ? '<button type="button" data-action="close-personal" title="Закрыть только у себя" aria-label="Закрыть только у себя">×</button>' :
-        !token.cardKey && gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать карточку для всех">×</button>' : ""}
+      ${!token.cardKey && gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать привязку карточки токена для всех">Убрать всем</button>' : ""}
     </header>`;
     if (state.collapsed) {
       state.portraitZoom = false;
@@ -1392,7 +1419,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if (action === "card-anchor") {await toggleCardAnchor(state);return;}
       if (action.startsWith("chip-")) {await chipAction(state,action);return;}
       if (action === "close-personal") {
-        closeActorCard(k);
+        closeCard(k);
         return;
       }
       if (action === "pick-portrait") {
@@ -1505,18 +1532,25 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const menu = document.getElementById("fxc-card-menu");
     if (!menu || menu.hidden) return;
     menu.replaceChildren();
-    if (!cards.size) {
-      menu.textContent = "Нет открытых карточек. Откройте персонажа через «Карточка».";
-      return;
+    function row(name,k,closed,state){
+      const box=document.createElement("div");box.className="fxc-card-menu-row";
+      const button=document.createElement("button");button.type="button";button.dataset.key=k;
+      button.dataset.action=closed?"restore-window":"personal-card";
+      button.textContent=(closed?"Открыть":state.collapsed?"Развернуть":"Свернуть")+": "+name;
+      box.append(button);
+      if(!closed){
+        const c=document.createElement("button");c.type="button";c.dataset.key=k;c.dataset.action="close-window";c.textContent="× Закрыть";c.title="Закрыть только у себя";box.append(c);
+      }
+      menu.append(box);
     }
-    for (const [k, state] of cards) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.key = k;
-      button.dataset.action = "personal-card";
-      button.textContent = `${state.collapsed ? "Развернуть" : "Свернуть"}: ${sceneToken(k)?.actor?.name ?? "Персонаж"}`;
-      menu.appendChild(button);
+    for (const [k,state] of cards)row(sceneToken(k)?.actor?.name??"Персонаж",k,false,state);
+    for(const id of Object.keys(sharedActors())){
+      const t=publishedSource(id);if(t&&locallyClosed(t.cardKey))row(t.actor.name,t.cardKey,true);
     }
+    if(globalThis.canvas?.ready)for(const t of canvas.tokens.placeables){
+      if(t.actor&&config(t)&&(game.user.isGM||!t.document.hidden)&&locallyClosed(key(t)))row(t.actor.name,key(t),true);
+    }
+    if(!menu.childElementCount)menu.textContent="Нет открытых карточек. Откройте персонажа через «Карточка».";
   }
 
   function sync() {
@@ -1524,7 +1558,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     for (const id of new Set([...personalActorIds,...Object.keys(sharedActors())])) {
       const source = publishedSource(id) ?? (personalActorIds.has(id) ? personalSource(id) : null);
-      if (!source) continue;
+      if (!source || (source.sharedRecord && locallyClosed(source.cardKey))) continue;
       active.add(source.cardKey);
       if (!cards.has(source.cardKey)) addCard(source);
       else if (!cards.get(source.cardKey).cardDrag && !cards.get(source.cardKey).preview) {
@@ -1536,6 +1570,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         if (!t.actor || !config(t) || (!game.user.isGM && t.document.hidden)) continue;
 
         const k = key(t);
+        if(locallyClosed(k))continue;
         active.add(k);
 
         if (!cards.has(k)) {
@@ -1592,6 +1627,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }
 
     try {
+      if (config(t) && locallyClosed(key(t))) {restoreCard(key(t));return;}
       if (config(t)) {
         await t.document.unsetFlag(NS, FLAG);
       } else {
@@ -2405,6 +2441,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const list=[];
     for(const f of document.fonts??[]) list.push(String(f.family??"").replace(/^(['"])(.*)\1$/,"$2"));
     list.push(...Object.keys(globalThis.CONFIG?.fontDefinitions??{}));
+    try {list.push(...(globalThis.foundry?.applications?.settings?.menus?.FontConfig?.getAvailableFonts?.()??[]));}catch{}
     try { list.push(...Object.keys(game.settings.get("core","fonts")??{})); } catch {}
     return list.map(cleanFontName).filter(Boolean);
   }
@@ -2457,6 +2494,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         '<div class="fxc-font-columns">'+
           '<section class="fxc-font-browser" aria-label="Выбор шрифта">'+
             '<button type="button" data-font-discover>Загрузить шрифты компьютера</button>'+
+            (game.user.isGM?'<button type="button" data-font-world>Добавить шрифт мира…</button>':'')+
+            '<button type="button" data-font-refresh>Обновить список шрифтов мира</button>'+
             '<p class="fxc-small fxc-font-status" data-font-status aria-live="polite"></p>'+
             '<input name="search" type="search" maxlength="140" aria-label="Поиск шрифта" placeholder="Найти шрифт">'+
             '<div class="fxc-font-list" role="group" aria-label="Список шрифтов"></div>'+
@@ -2556,6 +2595,17 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         :"Этот клиент не предоставляет полный список шрифтов устройства. Можно выбрать вариант, шрифт Foundry или ввести название.";
     };
     statusText();
+    const worldButton=panel.querySelector("[data-font-world]");
+    worldButton?.addEventListener("click",async()=>{
+      const FontConfig=globalThis.foundry?.applications?.settings?.menus?.FontConfig;
+      try{
+        if(!game.user.isGM||typeof FontConfig!=="function")throw Error("FontConfig недоступен.");
+        const existing=Array.from(FontConfig.instances?.()??[]).find(app=>app.rendered);
+        if(existing)existing.bringToFront?.();
+        else await new FontConfig().render({force:true});
+      }catch{ui.notifications.warn("Откройте Настройки Foundry → Основные настройки → Настроить дополнительные шрифты.");}
+    });
+    panel.querySelector("[data-font-refresh]").addEventListener("click",()=>{renderList();statusText();});
     discover.addEventListener("click",async()=>{
       if(!supported)return;
       discover.disabled=true;status.textContent="Получаю список шрифтов…";
@@ -2657,6 +2707,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         setMenu("fxc-actor-menu",false);
         renderCardMenu();
       }
+      if (a === "close-window") {closeCard(control.dataset.key);return;}
+      if (a === "restore-window") {restoreCard(control.dataset.key);return;}
       if (a === "personal-card") {
         const state = cards.get(control.dataset.key);
         if (state) setCollapsed(control.dataset.key, !state.collapsed);
