@@ -2,7 +2,7 @@
   "id": "fatex-companion",
   "title": "FateX Scene Kit",
   "description": "Personal character cards, scene aspects, and Fate Accelerated quick reference (Russian)",
-  "version": "0.6.22",
+  "version": "0.6.23",
   "authors": [
     {
       "name": "Community prototype"
@@ -14,13 +14,15 @@
   },
   "esmodules": [
     "companion.js",
-    "scene-aspects.js"
+    "scene-aspects.js",
+    "scene-trackers.js"
   ],
   "styles": [
     "companion.css",
-    "scene-aspects.css"
+    "scene-aspects.css",
+    "scene-trackers.css"
   ],
   "url": "https://github.com/YOrecTown/fatex-companion",
   "manifest": "https://github.com/YOrecTown/fatex-companion/releases/latest/download/module.json",
-  "download": "https://github.com/YOrecTown/fatex-companion/releases/download/v0.6.22/module.zip"
+  "download": "https://github.com/YOrecTown/fatex-companion/releases/download/v0.6.23/module.zip"
 }

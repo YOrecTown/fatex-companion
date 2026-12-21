@@ -143,3 +143,6 @@
 .fxsa-placement-controls { display:flex; flex-wrap:wrap; gap:4px; margin:6px 0; }
 .fxsa-placement-controls button[aria-pressed=true]:disabled { opacity:1; color:#f8e6ab; background:#534625; border-color:#eed28a; }
 .fxsa-mode-help { line-height:1.4; }
+
+.fxsa-tag-actions { display:flex; flex:0 0 auto; gap:3px; align-items:center; }
+#fxsa-overlay .fxsa-tag-actions button { padding:3px; }

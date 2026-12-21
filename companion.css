@@ -473,3 +473,28 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 .fxc-font-preview textarea {font:15px/1.45 var(--fxc-preview-body,Arial,sans-serif); padding:4px;}
 .fxc-font-form [data-font-error] {color:#ffd39e; margin:0;}
 @media (max-width:455px) {.fxc-font-picks {grid-template-columns:1fr;}.fxc-fonts {left:8px;}}
+
+.fxc-guide .fxc-gm-subnav {
+  border-top: 1px solid rgba(255,255,255,.16);
+  border-bottom: 1px solid rgba(255,255,255,.16);
+  padding: .4rem 0;
+  margin-bottom: .65rem;
+}
+.fxc-guide .fxc-gm-subnav button { flex: 1 1 30%; font-size: .9em; }
+/* Shared tabletop character cards and visible Fate-point chips. */
+.fxc.fxc-shared-card {border-color:#d6b66e;}
+.fxc.fxc-shared-card [data-action="share-card"][aria-pressed="true"] {background:#735b36;color:#fff4d5;}
+.fxc.fxc-shared-card .fxc-head {flex-wrap:wrap;}
+.fxc.fxc-shared-card .fxc-head strong {min-width:100px;}
+.fxc-chip-inline {margin:5px 0;}
+.fxc-chip-visual {display:flex; align-items:center; flex-wrap:wrap; gap:4px; max-width:100%; min-height:26px;}
+.fxc-chip-visual img,.fxc-chip-default {width:27px;height:27px; flex:0 0 27px; border-radius:50%;object-fit:contain;}
+.fxc-chip-default {display:grid;place-items:center; color:#ffebb0; background:radial-gradient(circle at 30% 20%,#8d764d,#45321d);border:1px solid #d6b66e;box-shadow:inset 0 0 0 2px #30210f86;font-size:16px;}
+.fxc-chip-options {display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;}
+.fxc.fxc-overlay-card .fxc-chip-options button {flex:0 1 auto;padding:2px 6px;max-width:100%;min-height:0;height:auto;white-space:normal;font-size:12px;}
+.fxc-fate-chip-panel {max-width:290px;width:max-content;padding:6px;position:fixed;z-index:105;}
+.fxc-fate-chip-panel[hidden] {display:none!important;}
+.fxc-fate-chip-panel .fxc-chip-head {margin:0 0 4px;color:#e7c78b;font-size:12px;overflow-wrap:anywhere;}
+.fxc-fate-chip-panel [data-chip-handle] {cursor:grab;user-select:none;touch-action:none;}
+.fxc-fate-chip-panel button {font-size:11px;padding:2px 5px;margin-top:4px;}
+.fxc-portrait-panel [data-portrait-resize][hidden] {display:none!important;}

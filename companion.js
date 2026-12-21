@@ -4,7 +4,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 (() => {
   "use strict";
 
-  const NS = "fatex-companion", FLAG = "card";
+  const NS = "fatex-companion", FLAG = "card", SHARED = "sharedCards";
   const HIDDEN = "hiddenFromPlayers";
   const concealTypes = new Set(["aspect", "consequence"]);
   const mountedSheets = new Map();
@@ -124,6 +124,22 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ? {actor, cardKey:personalKeyPrefix + id} : null;
   }
 
+  // Publishing a card is an explicit GM action for this scene. Native sheet access
+  // stays controlled by Foundry; this does not change actor ownership.
+  const activeScene = () => globalThis.canvas?.ready ? canvas.scene : null;
+  const sharedActors = () => activeScene()?.getFlag(NS, SHARED) || {};
+  function publishedSource(id) {
+    const record = sharedActors()[id], actor = actorById(id);
+    return record?.pinned === true && actor?.type === "character"
+      ? {actor, cardKey:personalKeyPrefix + id, sharedRecord:record} : null;
+  }
+  function sharedRecord(token) {
+    return token?.cardKey ? token.sharedRecord ?? null : token && config(token)?.pinned === true ? config(token) : null;
+  }
+  function removeCardNodes(s) {
+    s?.portraitNode?.remove(); s?.chipsNode?.remove(); s?.el.remove();
+  }
+
   function loadOpenActors() {
     try {
       const ids = JSON.parse(localStorage.getItem(personalActorIdsKey())) ?? [];
@@ -153,8 +169,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (!k.startsWith(personalKeyPrefix)) return;
     personalActorIds.delete(k.slice(personalKeyPrefix.length));
     saveOpenActors();
-    cards.get(k)?.portraitNode?.remove();
-    cards.get(k)?.el.remove();
+    if (cards.get(k)?.shared) {sync();return;}
+    removeCardNodes(cards.get(k));
     cards.delete(k);
     renderCardMenu();
   }
@@ -235,7 +251,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   };
 
   const sceneToken = k => k.startsWith(personalKeyPrefix)
-    ? personalSource(k.slice(personalKeyPrefix.length))
+    ? publishedSource(k.slice(personalKeyPrefix.length)) ?? personalSource(k.slice(personalKeyPrefix.length))
     : globalThis.canvas?.ready
       ? canvas.tokens.placeables.find(t => key(t) === k && (game.user.isGM || !t.document.hidden))
       : null;
@@ -261,7 +277,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   }
 
   function position(state) {
-    const d = state.preview ?? state.localCfg ?? state.cfg;
+    const d = state.preview ?? (state.shared ? state.cfg : state.localCfg ?? state.cfg);
     const sw = innerWidth;
     const sh = innerHeight;
 
@@ -272,7 +288,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         top: clamp(d.y * sh, 0, Math.max(0, sh - 50)) + "px",
         width: w + "px", height: "auto", transform: "none"
       });
-      placePortrait(state);
+      placePortrait(state); placeChips(state);
       return;
     }
 
@@ -297,7 +313,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       height: h + "px",
       transform: "none"
     });
-    placePortrait(state);
+    placePortrait(state); placeChips(state);
   }
 
   const section = (title, html, action = "") => action
@@ -388,27 +404,32 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const name = esc(a.name);
     const portraitOut=realPortrait(a) && state.portrait.mode!=="card";
     state.el.classList.toggle("fxc-collapsed", state.collapsed);
-    const header = `<header class="fxc-head" data-move="1" title="Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку">
+    state.el.classList.toggle("fxc-shared-card",state.shared);
+    const pin = gm && activeScene() ? `<button type="button" data-action="share-card" aria-pressed="${state.shared}"
+      title="${state.shared ? "Открепить от общего стола" : "Закрепить на общем столе для всех"}">📌 ${state.shared ? "Общая" : "Стол"}</button>` : "";
+    const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общий стол: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
       <strong title="${name}">${name}</strong>
+      ${pin}${state.shared && !gm ? '<span aria-label="Закреплено на общем столе" title="Закреплено мастером">📌</span>' : ""}
+      ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
       ${state.collapsed ? "" : sheet}
-      ${!state.collapsed && portraitOut ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
-      ${!state.collapsed && state.localCfg ? '<button type="button" data-action="reset-layout" title="Сбросить положение и размер у себя" aria-label="Сбросить положение и размер у себя">↺</button>' : ""}
+      ${!state.collapsed && portraitOut && (!state.shared || gm) ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
+      ${!state.collapsed && state.localCfg && !state.shared ? '<button type="button" data-action="reset-layout" title="Сбросить положение и размер у себя" aria-label="Сбросить положение и размер у себя">↺</button>' : ""}
       <button type="button" data-action="collapse" aria-expanded="${!state.collapsed}"
         title="${state.collapsed ? "Развернуть у себя" : "Свернуть у себя"}">${state.collapsed ? "▣" : "−"}</button>
-      ${token.cardKey ? '<button type="button" data-action="close-personal" title="Закрыть только у себя" aria-label="Закрыть только у себя">×</button>' :
-        gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать карточку для всех">×</button>' : ""}
+      ${token.cardKey && !state.shared ? '<button type="button" data-action="close-personal" title="Закрыть только у себя" aria-label="Закрыть только у себя">×</button>' :
+        !token.cardKey && gm && !state.collapsed ? '<button type="button" data-action="remove" title="Убрать карточку для всех">×</button>' : ""}
     </header>`;
     if (state.collapsed) {
       state.portraitZoom = false;
       state.el.innerHTML = header;
-      refreshPortrait(state,a);
+      refreshPortrait(state,a); refreshChips(state,a);
       return;
     }
     if (state.portraitZoom && realPortrait(a)) {
       state.el.innerHTML = `<button type="button" class="fxc-portrait-full" data-portrait-close
         aria-label="Вернуться к карточке персонажа" title="Щёлкни в любом месте или нажми Esc">
         <img src="${esc(a.img)}" alt="Портрет: ${name}" draggable="false"><span>↙ К карточке</span></button>`;
-      refreshPortrait(state,a);
+      refreshPortrait(state,a); refreshChips(state,a);
       return;
     }
     state.portraitZoom = false;
@@ -475,7 +496,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         ${edit ? '<button type="button" data-action="fate" data-step="1">+</button>' : ""}
         ${edit ? `<button type="button" data-action="refresh">Обновление: ${esc(fate.refresh ?? "—")}</button>`
           : `<span class="fxc-muted">Обновление: ${esc(fate.refresh ?? "—")}</span>`}
-      </div>`) : ""}
+      </div>${chipControls(state,fate)}`) : ""}
       ${section("Стресс", gm && state.editStress ? stressEditor(a,state) : stress,
         gm ? `<button type="button" class="fxc-add-item" data-action="stress-editor" aria-expanded="${state.editStress}" title="${state.stressDraft ? "Сохранить настройки и закрыть редактор" : (state.editStress ? "Закрыть редактор стресса" : "Редактировать стресс")}">
           ${state.editStress ? "Готово" : "Редактировать"}</button>` : "")}`;
@@ -497,10 +518,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ${body}${details}
       ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
     </main>
-    <div class="fxc-grip" data-resize="1" title="Изменить размер у себя"></div>`;
+    ${!state.shared || gm ? `<div class="fxc-grip" data-resize="1" title="${state.shared ? "Изменить общий размер" : "Изменить размер у себя"}"></div>` : ""}`;
 
     state.el.querySelector(".fxc-body").scrollTop = state.scroll || 0;
-    refreshPortrait(state,a);
+    refreshPortrait(state,a); refreshChips(state,a);
   }
 
   function stressSnapshot(item) {
@@ -754,6 +775,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     return {...portraitDefault};
   }
   function portraitSave(s) {
+    if (s.shared) {
+      if(game.user.isGM) writeShared(s,{portrait:sharedPortrait(s.portrait)});
+      return;
+    }
     try { localStorage.setItem(portraitKey(s.key), JSON.stringify(s.portrait)); }
     catch { /* Keep the current layout in memory. */ }
   }
@@ -778,8 +803,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (!node) return;
     const p=s.portrait, drag=s.portraitDrag, r=s.el.getBoundingClientRect();
     const floating=p.mode==="float", preview=drag?.started;
-    node.hidden=!s.portraitSrc || (!preview && (p.mode==="card" || (s.collapsed && !floating) || s.portraitZoom));
-    if (node.hidden) return;
+    node.hidden=!s.portraitSrc || (!preview && (p.mode==="card" || (s.collapsed && !floating && !s.shared) || s.portraitZoom));
+    if (node.hidden) {placeChips(s);return;}
     const dock=preview ? (!floating && drag.dock) : (floating ? null : p);
     const gap=8, vw=innerWidth, vh=innerHeight;
     let width=Math.min(p.size, Math.max(100,vw-16));
@@ -800,10 +825,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     } else {
       node.querySelector("img").style.maxHeight="";
       node.style.width=width+"px";
-      const q=preview ? {x:drag.x-drag.dx,y:drag.y-drag.dy} : portraitClient(p);
+      const q=preview ? {x:drag.x-drag.dx,y:drag.y-drag.dy} : s.shared
+        ? {x:(p.fx??0.1)*vw,y:(p.fy??0.1)*vh} : portraitClient(p);
       if (!q || !Number.isFinite(q.x) || !Number.isFinite(q.y) ||
         (!preview && p.scene && (q.x>vw || q.y>vh || q.x+width<0 || q.y+node.offsetHeight<0))) {
-        node.hidden=true;
+        node.hidden=true;placeChips(s);
         return;
       }
       ({x,y}=q);
@@ -811,6 +837,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     node.style.left=clamp(x,4,Math.max(4,vw-width-4))+"px";
     node.style.top=clamp(y,4,Math.max(4,vh-node.offsetHeight-4))+"px";
     if (!floating) node.style.zIndex=s.el.style.zIndex || "105";
+    placeChips(s);
   }
   function refreshPortrait(s,a) {
     const node=s.portraitNode;
@@ -820,8 +847,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (s.portraitSrc && img.getAttribute("src")!==s.portraitSrc) img.src=s.portraitSrc;
     if (!s.portraitSrc) img.removeAttribute("src");
     const floating=s.portrait.mode==="float";
-    node.querySelector("[data-detach]").hidden=floating || s.portrait.mode!=="dock";
+    const canMove = !s.shared || game.user.isGM;
+    node.querySelector("[data-detach]").hidden=!canMove || floating || s.portrait.mode!=="dock";
+    node.querySelector("[data-return]").hidden=!canMove;
     const grip=node.querySelector("[data-portrait-resize]");
+    grip.hidden=!canMove;
     grip.dataset.corner=floating ? "br" : s.portrait.side==="left" ? "bl" : s.portrait.side==="top" ? "tr" : "br";
     grip.textContent=grip.dataset.corner==="bl" ? "◣" : grip.dataset.corner==="tr" ? "◥" : "◢";
     grip.setAttribute("aria-valuenow",s.portrait.size);
@@ -843,7 +873,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     bindWindow(node);
     const live=()=>sceneToken(s.key)?.actor;
     const redraw=()=>{const t=sceneToken(s.key);if(t?.actor) render(s,t);};
-    const returnToCard=()=>{s.portrait.mode="card";portraitSave(s);redraw();};
+    const movable=()=>!s.shared || game.user.isGM;
+    const returnToCard=()=>{if(!movable())return; s.portrait.mode="card";portraitSave(s);redraw();};
     const zoom=(open,focus)=> {
       if(open && !realPortrait(live())) return;
       s.portraitZoom=open;
@@ -853,7 +884,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     s.el.addEventListener("click",e=>{
       if(e.target.closest("[data-portrait-close]")) {zoom(false,true);return;}
       if(e.target.closest("[data-portrait-zoom]") ||
-        (e.detail===0 && e.target.closest("[data-portrait-handle]"))) {zoom(true,true);return;}
+        ((!movable() || e.detail===0) && e.target.closest("[data-portrait-handle]"))) {zoom(true,true);return;}
       if(e.target.closest("[data-portrait-return]")) returnToCard();
     });
     s.el.addEventListener("keydown",e=>{
@@ -861,9 +892,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
     node.addEventListener("click",e=>{
       if(e.target.closest("[data-return]")) returnToCard();
-      if(!e.target.closest("[data-detach]") || s.portrait.mode!=="dock") return;
+      if(!movable() || !e.target.closest("[data-detach]") || s.portrait.mode!=="dock") return;
       const {left:x,top:y}=node.getBoundingClientRect();
-      Object.assign(s.portrait,{mode:"float",x,y,...portraitPoint(x,y)});
+      Object.assign(s.portrait,{mode:"float",x,y,...(s.shared ? {scene:null,fx:clamp(x/innerWidth,0,1),fy:clamp(y/innerHeight,0,1)} : portraitPoint(x,y))});
       portraitSave(s);redraw();raiseWindow(node);
     });
     const grip=node.querySelector("[data-portrait-resize]");
@@ -874,7 +905,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       placePortrait(s);
     };
     grip.addEventListener("pointerdown",e=>{
-      if(e.button!==0 || !e.isPrimary || s.portraitDrag || resize) return;
+      if(!movable() || e.button!==0 || !e.isPrimary || s.portraitDrag || resize) return;
       const r=node.getBoundingClientRect();
       resize={id:e.pointerId,x:e.clientX,y:e.clientY,size:r.width,stored:s.portrait.size,
         sx:grip.dataset.corner==="bl"?-1:1, sy:grip.dataset.corner==="tr"?-1:1,
@@ -902,6 +933,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     grip.addEventListener("pointercancel",e=>resizeEnd(e,false));
     grip.addEventListener("lostpointercapture",e=>resizeEnd(e,false));
     grip.addEventListener("keydown",e=>{
+      if(!movable()) return;
       const delta={ArrowRight:10,ArrowUp:10,ArrowLeft:-10,ArrowDown:-10}[e.key];
       if(!delta) return;
       applyResize(s.portrait.size+delta);portraitSave(s);e.preventDefault();
@@ -911,6 +943,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     for(const host of [s.el,node]) {
       host.addEventListener("pointerdown",e=>{
         if(e.button!==0 || !e.isPrimary || resize || s.portraitDrag || !e.target.closest("[data-portrait-handle]") || !realPortrait(live())) return;
+        if(!movable())return;
         const x=e.clientX,y=e.clientY,r=node.getBoundingClientRect();
         s.portraitDrag={id:e.pointerId,x,y,sx:x,sy:y,dx:s.portrait.mode==="float"?x-r.left:32,
           dy:s.portrait.mode==="float"?y-r.top:26,started:false,dock:null,fromCard:host===s.el};
@@ -943,7 +976,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         if(!d.fromCard && d.inside && !s.collapsed) {returnToCard();return;}
         if(s.portrait.mode==="float"){
           const r=node.getBoundingClientRect();const x=r.left,y=r.top;
-          Object.assign(s.portrait,{x,y,...portraitPoint(x,y)});
+          Object.assign(s.portrait,{x,y,...(s.shared ? {scene:null,fx:clamp(x/innerWidth,0,1),fy:clamp(y/innerHeight,0,1)} : portraitPoint(x,y))});
         } else if(d.dock) Object.assign(s.portrait,{mode:"dock",...d.dock});
         portraitSave(s);redraw();
       };
@@ -951,6 +984,182 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       host.addEventListener("pointercancel",e=>finish(e,false));
       host.addEventListener("lostpointercapture",e=>finish(e,false));
     }
+  }
+
+  // Shared overlays are scene-local, screen-space anchors, independent of canvas
+  // visibility and zoom. Token cards still use their own token document flags.
+  const sideLabels={left:"Слева",right:"Справа",top:"Сверху",bottom:"Снизу"};
+  const chipsDefault={image:"",external:false,side:"bottom",offset:0.5};
+  const chipsKey=k=>localKey(k).replace(":collapsed:",":fate-chips:");
+  const safeChipImage=path=>typeof path==="string" && path.length<=2048 && !/^\s*(?:javascript|vbscript|data|file):/i.test(path) && !/[\x00-\x1f]/.test(path) ? path : "";
+  const normChips=p=>({image:safeChipImage(p?.image),external:p?.external===true,
+    side:portraitSides.includes(p?.side)?p.side:chipsDefault.side,
+    offset:Number.isFinite(p?.offset)?clamp(p.offset,0,1):chipsDefault.offset});
+  function chipsLoad(k){try{return normChips(JSON.parse(localStorage.getItem(chipsKey(k))));}catch{return {...chipsDefault};}}
+  function sharedPortrait(p){
+    const mode=["card","dock","float"].includes(p?.mode)?p.mode:"card";
+    const q=mode==="float" ? portraitClient(p) : null;
+    return {...portraitDefault,mode,side:portraitSides.includes(p?.side)?p.side:"right",
+      offset:Number.isFinite(p?.offset)?clamp(p.offset,-600,1600):0,
+      size:Number.isFinite(p?.size)?clamp(p.size,140,520):220,
+      scene:null,fx:Number.isFinite(p?.fx)&&!p.scene?clamp(p.fx,0,1):clamp((q?.x??p?.x??16)/Math.max(1,innerWidth),0,1),
+      fy:Number.isFinite(p?.fy)&&!p.scene?clamp(p.fy,0,1):clamp((q?.y??p?.y??80)/Math.max(1,innerHeight),0,1)};
+  }
+  function loadCardRecord(s,t){
+    const record=sharedRecord(t), was=s.shared;
+    s.shared=!!record; s.sharedScene=s.shared?activeScene()?.id:null;
+    if(record){
+      if(s.sharedWrite || s.portraitDrag || s.chipsDrag) return;
+      s.cfg=normalize(record);s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=normChips(record.chips);
+    }else if(was){
+      s.portrait=portraitLoad(s.key); s.chips=chipsLoad(s.key);
+      s.cfg=t.cardKey?normalize():normalize(config(t));
+    }
+  }
+  async function setSharedRecord(scene,t,record){
+    if(!game.user.isGM || !scene || scene.id!==activeScene()?.id) return;
+    if(t.cardKey){
+      const id=t.cardKey.slice(personalKeyPrefix.length);
+      const path=`flags.${NS}.${SHARED}`;
+      if(!record) await scene.update({[`${path}.-=${id}`]:null});
+      else await scene.update({[`${path}.${id}`]:record});
+    } else if(t.document){
+      if(record) await t.document.setFlag(NS,FLAG,record);
+      else await t.document.setFlag(NS,FLAG,{...config(t),pinned:false});
+    }
+  }
+  function writeShared(s,fields){
+    const scene=activeScene(), t=sceneToken(s.key);
+    if(!s.shared || !game.user.isGM || scene?.id!==s.sharedScene || !t)return Promise.resolve();
+    const next=(s.sharedWrite??Promise.resolve()).then(async()=>{
+      if(cards.get(s.key)!==s || !s.shared || activeScene()?.id!==scene.id) return;
+      const latest=sceneToken(s.key), record=sharedRecord(latest);
+      if(!latest||!record)return;
+      await setSharedRecord(scene,latest,{...record,...fields,pinned:true});
+    }).catch(fail).finally(()=>{if(s.sharedWrite===next){s.sharedWrite=null;sync();}});
+    s.sharedWrite=next;return next;
+  }
+  async function toggleShared(s,t){
+    const scene=activeScene();
+    if(!game.user.isGM || !scene || s.sharedWrite || s.busy)return;
+    s.busy=true;
+    try{
+      if(s.shared){await setSharedRecord(scene,t,null);}
+      else {
+        const confirm=await foundry.applications.api.DialogV2.confirm({
+          window:{title:"Закрепить карточку для всех?"},
+          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
+          rejectClose:false
+        });
+        if(!confirm || activeScene()?.id!==scene.id || cards.get(s.key)!==s)return;
+        const latest=sceneToken(s.key);if(!latest)return;
+        const bounds=s.el.getBoundingClientRect();
+        const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight)});
+        await setSharedRecord(scene,latest,{...cfg,pinned:true,portrait:sharedPortrait(s.portrait),chips:normChips(s.chips)});
+      }
+      sync();
+    }catch(err){fail(err);}finally{s.busy=false;}
+  }
+  const canArrangeChips=s=>!s.shared || game.user.isGM;
+  function fateCount(fate){const n=Number(fate?.current);return Number.isFinite(n)?Math.max(0,Math.floor(n)):0;}
+  function chipVisual(fate,cfg){
+    const count=fateCount(fate), limit=Math.min(count,24), image=safeChipImage(cfg.image);
+    const icon=image?`<img src="${esc(image)}" alt="" draggable="false">`:'<span class="fxc-chip-default" aria-hidden="true">✦</span>';
+    return `<span class="fxc-chip-visual" role="img" aria-label="Очки судьбы: ${count}">${limit?icon.repeat(limit):'<span class="fxc-muted">Нет жетонов</span>'}${count>limit?`<span>+${count-limit}</span>`:""}</span>`;
+  }
+  function chipControls(s,fate){
+    const c=s.chips, editable=canArrangeChips(s);
+    return `<div class="fxc-chip-inline">${!c.external ? chipVisual(fate,c) : '<span class="fxc-muted">Жетоны рядом с карточкой</span>'}
+      ${editable?`<div class="fxc-chip-options">
+      <button type="button" data-action="chip-image" title="Выбрать рисунок жетона из файлов Foundry">${c.image?"Картинка…":"Добавить картинку…"}</button>
+      ${c.image?'<button type="button" data-action="chip-reset" title="Вернуть обычные жетоны">↺</button>':""}
+      <button type="button" data-action="chip-external" aria-pressed="${c.external}">${c.external?"В карточку":"Вывести наружу"}</button>
+      ${c.external?`<button type="button" data-action="chip-side" title="Переставить жетоны на другую сторону">${sideLabels[c.side]} ↻</button>`:""}</div>`:""}</div>`;
+  }
+  function chipSave(s){
+    if(s.shared)return writeShared(s,{chips:normChips(s.chips)});
+    try{localStorage.setItem(chipsKey(s.key),JSON.stringify(s.chips));}catch{}
+    return Promise.resolve();
+  }
+  function redrawCard(s){const t=sceneToken(s.key);if(cards.get(s.key)===s && t?.actor)render(s,t);}
+  async function chipAction(s,action){
+    if(!canArrangeChips(s)||s.sharedWrite)return;
+    const oldScene=s.sharedScene, oldShared=s.shared;
+    if(action==="chip-image"){
+      const Picker=getPicker();if(typeof Picker!=="function"){ui.notifications.warn("Выбор файла Foundry недоступен.");return;}
+      try{
+        const picker=new Picker({type:"image",current:s.chips.image,callback:async path=>{
+          if(cards.get(s.key)!==s || !canArrangeChips(s) || s.shared!==oldShared || s.sharedScene!==oldScene)return;
+          const image=safeChipImage(path);if(!image)return;
+          s.chips.image=image;redrawCard(s);await chipSave(s);
+        }});
+        await picker.render(true);
+      }catch(err){fail(err);}
+      return;
+    }
+    if(action==="chip-reset")s.chips.image="";
+    else if(action==="chip-external"){
+      s.chips.external=!s.chips.external;
+      if(s.chips.external && s.portrait.mode==="dock" && s.chips.side===s.portrait.side)
+        s.chips.side={right:"left",left:"right",top:"bottom",bottom:"top"}[s.chips.side];
+    } else if(action==="chip-side")s.chips.side=portraitSides[(portraitSides.indexOf(s.chips.side)+1)%portraitSides.length];
+    else return;
+    redrawCard(s);await chipSave(s);
+  }
+  function refreshChips(s,a){
+    const n=s.chipsNode;if(!n)return;
+    const fate=a?.system?.fatepoints;
+    n.hidden=!fate||!s.chips.external;
+    if(n.hidden)return;
+    const editable=canArrangeChips(s);
+    n.innerHTML=`<div class="fxc-chip-head" ${editable?'data-chip-handle title="Перетащи к нужной стороне карточки"':""}>
+       <span>${esc(a.name)} · Судьба: <b>${fateCount(fate)}</b>${editable?" ⠿":""}</span></div>${chipVisual(fate,s.chips)}
+       ${editable?'<button type="button" data-chip-action="chip-external" title="Вернуть жетоны внутрь карточки">↙ В карточку</button>':""}`;
+    placeChips(s);
+  }
+  function placeChips(s){
+    const node=s.chipsNode;if(!node||node.hidden)return;
+    const c=s.chipsDrag?.preview??s.chips,r=s.el.getBoundingClientRect();
+    const vw=innerWidth,vh=innerHeight,gap=8;
+    node.style.maxWidth=Math.max(100,Math.min(290,vw-8))+"px";
+    const w=node.offsetWidth,h=node.offsetHeight;
+    // Keep the requested side if it fits. On smaller displays, use a side
+    // with room rather than laying the chips over the card's contents.
+    const anchorFor=side=>s.portraitNode && !s.portraitNode.hidden && s.portrait.mode==="dock" && s.portrait.side===side
+      ? s.portraitNode.getBoundingClientRect():r;
+    const room=side=>{const a=anchorFor(side);return {left:a.left,right:vw-a.right,top:a.top,bottom:vh-a.bottom}[side]-gap-4;};
+    const required=side=>side==="left"||side==="right"?w:h;
+    const candidates=[c.side,...portraitSides.filter(side=>side!==c.side)];
+    const side=s.chipsDrag?c.side:candidates.find(side=>room(side)>=required(side))??c.side;
+    const anchor=anchorFor(side);
+    const x=side==="left"?anchor.left-w-gap:side==="right"?anchor.right+gap:r.left+(r.width-w)*c.offset;
+    const y=side==="top"?anchor.top-h-gap:side==="bottom"?anchor.bottom+gap:r.top+(r.height-h)*c.offset;
+    node.style.left=clamp(x,4,Math.max(4,vw-w-4))+"px";
+    node.style.top=clamp(y,4,Math.max(4,vh-h-4))+"px";
+    node.style.zIndex=s.el.style.zIndex||"105";
+  }
+  function bindChips(s){
+    const node=document.createElement("aside");node.className="fxc fxc-fate-chip-panel";node.hidden=true;
+    node.setAttribute("aria-label","Жетоны судьбы персонажа");s.chipsNode=node;document.body.appendChild(node);
+    bindWindow(node);
+    node.addEventListener("click",e=>{const action=e.target.closest("[data-chip-action]")?.dataset.chipAction;if(action)chipAction(s,action);});
+    node.addEventListener("pointerdown",e=>{
+      if(!canArrangeChips(s) || e.button!==0 || !e.isPrimary || !e.target.closest("[data-chip-handle]") || s.chipsDrag || s.sharedWrite)return;
+      s.chipsDrag={id:e.pointerId,preview:{...s.chips}};node.setPointerCapture(e.pointerId);e.preventDefault();
+    });
+    const move=e=>{const drag=s.chipsDrag;if(drag?.id!==e.pointerId)return;
+      const r=s.el.getBoundingClientRect(),dock=portraitDock(r,e.clientX,e.clientY);
+      if(dock){const horizontal=dock.side==="top"||dock.side==="bottom";
+        drag.preview={...s.chips,side:dock.side,offset:clamp(horizontal?(e.clientX-r.left)/Math.max(1,r.width):(e.clientY-r.top)/Math.max(1,r.height),0,1)};}
+      placeChips(s);
+    };
+    node.addEventListener("pointermove",move);
+    const end=(e,save)=>{const drag=s.chipsDrag;if(drag?.id!==e.pointerId)return;
+      if(save)move(e);s.chipsDrag=null;
+      if(save && canArrangeChips(s)){s.chips=drag.preview;redrawCard(s);chipSave(s);}else placeChips(s);};
+    node.addEventListener("pointerup",e=>end(e,true));
+    node.addEventListener("pointercancel",e=>end(e,false));
+    node.addEventListener("lostpointercapture",e=>end(e,false));
   }
 
   function addCard(token) {
@@ -961,7 +1170,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       "fxc fxc-scene fxc-overlay-card";
 
     const state = {
-      el, key:k, portrait:portraitLoad(k), portraitZoom:false,
+      el, key:k, portrait:portraitLoad(k), portraitZoom:false, chips:chipsLoad(k), shared:false,
       cfg: token.cardKey ? {...normalize(), x:0.14+(cards.size%6)*0.035, y:0.14+(cards.size%6)*0.04} : normalize(config(token)),
       localCfg: readPersonalLayout(k),
       preview: null,
@@ -974,11 +1183,12 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       open: new Set()
     };
 
+    loadCardRecord(state,token);
     cards.set(k, state);
     document.body.appendChild(el);
     bindWindow(el);
     raiseWindow(el);
-    bindPortrait(state);
+    bindPortrait(state); bindChips(state);
 
     position(state);
     render(state, token);
@@ -1068,7 +1278,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     el.addEventListener("pointerdown", e => {
       if (
-        drag || e.button !== 0 || !e.isPrimary ||
+        drag || (state.shared && !game.user.isGM) || e.button !== 0 || !e.isPrimary ||
         e.target.closest("button")
       ) return;
 
@@ -1085,7 +1295,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       drag = {
         mode,
         id: e.pointerId,
-        origin: { ...(state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
+        origin: { ...(state.shared ? state.cfg : state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
         started: false,
         sx: e.clientX,
         sy: e.clientY
@@ -1139,8 +1349,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       state.preview = null;
 
       if (save && next) {
-        state.localCfg = next;
-        savePersonalLayout(k, next);
+        if(state.shared) {state.cfg=next;writeShared(state,next);}
+        else {state.localCfg = next;savePersonalLayout(k, next);}
         const live = sceneToken(k);
         if (live?.actor) render(state, live);
       }
@@ -1179,6 +1389,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       const a = liveToken?.actor;
       if (!a) return;
 
+      if (action === "share-card") {await toggleShared(state,liveToken);return;}
+      if (action.startsWith("chip-")) {await chipAction(state,action);return;}
       if (action === "close-personal") {
         closeActorCard(k);
         return;
@@ -1194,7 +1406,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         return;
       }
 
-      if (action === "reset-layout") {
+      if (action === "reset-layout" && !state.shared) {
         state.localCfg = null;
         savePersonalLayout(k, null);
         render(state, liveToken);
@@ -1310,12 +1522,14 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function sync() {
     const active = new Set();
 
-    for (const id of personalActorIds) {
-      const source = personalSource(id);
+    for (const id of new Set([...personalActorIds,...Object.keys(sharedActors())])) {
+      const source = publishedSource(id) ?? (personalActorIds.has(id) ? personalSource(id) : null);
       if (!source) continue;
       active.add(source.cardKey);
       if (!cards.has(source.cardKey)) addCard(source);
-      else if (!cards.get(source.cardKey).preview) render(cards.get(source.cardKey),source);
+      else if (!cards.get(source.cardKey).preview) {
+        const s=cards.get(source.cardKey); loadCardRecord(s,source);position(s);render(s,source);
+      }
     }
     if (globalThis.canvas?.ready) {
       for (const t of canvas.tokens.placeables) {
@@ -1331,6 +1545,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
           if (!s.preview) {
             s.cfg = normalize(config(t));
+            loadCardRecord(s,t);
             position(s);
             render(s, t);
           }
@@ -1340,8 +1555,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     for (const [k, s] of cards) {
       if (!active.has(k)) {
-        s.portraitNode?.remove();
-        s.el.remove();
+        removeCardNodes(s);
         cards.delete(k);
       }
     }
@@ -1669,8 +1883,57 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     `;
   }
 
-  function gmGuide() {
+  function adversaryToolkitGuide() {
     return `
+      ${panel("<b>Сначала выбери функцию.</b> Враг может быть выведен из конфликта атакой. Препятствие нужно обойти, выдержать или отключить. Состояние добавляет врагу или препятствию условие, которое меняет задачу героев. Названия и содержание сверены с русским «Инструментарием противников» Indigo Games, печатные стр. 6–30. На стр. 9 разрешено заменять навыки подходами в Fate: Ускорение. Это дополнительные шаблоны, а не обязательные правила базовой игры.")}
+      <details class="fxc-guide-more" open><summary><b>Враги</b> — четыре роли</summary>
+        <p>Если в партии лучший рейтинг +3, сильному профильному врагу обычно достаточно +4. Максимум +5 оставь особенно опасному. Для громил и агрессоров дай два рейтинга на ступень ниже их собственного максимума, при необходимости ещё три на ступень ниже. Для Fate: Ускорение обозначь подходы, которые действительно применяет персонаж; не придумывай искусственную полную пирамиду из шести подходов.</p>
+        <h4>Громила (Threat) · стр. 10–11</h4>
+        <p><b>Принцип:</b> удерживает внимание, не даёт добраться до других врагов. Концепция, Проблема, иногда ещё один аспект. Лучшие рейтинги связаны с защитой; нужен трюк, из-за которого игнорировать громилу трудно. Большой стресс, минимум лёгкое последствие, у особенно стойкого ещё и среднее.</p>
+        <p><b>Пример (Ускорение):</b> Железный привратник. Концепция: «Телохранитель коменданта»; проблема: «Слишком широк для тесных проходов». Мощно +4, Внимательно +3, Быстро +3; остальные +0. Стресс [1][2][3], лёгкое последствие [2]. Трюк: за жетон судьбы перенаправляет на себя атаку против подопечного в той же зоне и получает Броню:1. Начинает перекрывать путь к коменданту. В тесной галерее его можно обойти. Число ячеек здесь выбрано для примера; это не автоматический бонус подхода Мощно.</p>
+        <h4>Агрессор (Hitter) · стр. 12–13</h4>
+        <p><b>Принцип:</b> мощная атака с уязвимостью. Концепция, Проблема, иногда ещё аспект; высокий рейтинг атаки и вспомогательные рейтинги для позиции/подготовки. Трюк даёт Оружие:2 основной атаке; у Оружия:2 на успешной атаке два дополнительных сдвига, а не бонус к броску. Мало стресса, обычно без последствий.</p>
+        <p><b>Пример (Ускорение):</b> Маг проклятий. Концепция: «Мастер проклятий»; проблема: «Боится ближнего боя». Хитро +4, Скрытно +3, Внимательно +3, остальные +0; стресс [1], последствий нет. Трюк: проклятие по отмеченной цели получает Оружие:2. Пока громила задерживает героев, маг создаёт преимущество «Проклятая метка». Если выиграл атаку на 1 сдвиг и применил Оружие:2, вред равен 3. Когда герои доберутся до него, он быстро выбывает.</p>
+        <h4>Босс (Boss) · стр. 14–15</h4>
+        <p><b>Принцип:</b> ключевой персонаж с целью и характером. Пять аспектов (Концепция, Проблема, три свободных), 1–3 особых трюка, минимум лёгкое и среднее последствия; серьёзное для особенно опасного. Если лучший рейтинг героев +3, верхушка Core: один навык +5 или два +4; затем расширяй ряд навыков на каждом следующем уровне до +2, остальные +1. Для Ускорения используй подходы вместо длинной пирамиды.</p>
+        <p><b>Пример (Ускорение):</b> Комендант крепости. Концепция «Покупает верность гарнизона»; Проблема «Подложные приказы о поборах»; свободные «Старый дуэлянт», «Управляет воротами», «Боится позора перед солдатами». Хитро +5, Эффектно и Мощно +4, Внимательно +3, Быстро +2, Скрытно +1. Стресс [1][2][3]; последствия [2][4]. Трюк: при создании преимущества Эффектно, отдавая приказ гарнизону, получает +2 к броску, если солдаты его слышат. Цель: увезти конфискованную казну; уступит, если герои получат доказательства и позволят ему уйти без казны. Не повышай все параметры только ради длинного боя.</p>
+        <h4>Подручные (Fillers) · стр. 16–17</h4>
+        <p><b>Принцип:</b> один аспект-название, без трюков и последствий. Слабый: +1, одна ячейка стресса на 1; средний: +2 и две такие ячейки; сильный: +3 и ещё один рейтинг +1, три ячейки на 1. Неописанное действие — +0 либо автоматический провал, если неважно. Опционально Оружие:1. Подручные используют специальный стресс Toolkit: можно отметить несколько одноочковых ячеек за один удар.</p>
+        <p><b>Пример:</b> два часовых, у каждого наблюдение +2 и [1][1]. Группа действует как один враг: наблюдение +3, стресс [1][1] | [1][1]. Удар на 3 сдвига вычёркивает первые три ячейки: один часовой выведен, у второго одна ячейка и рейтинг снова +2. Не путай этот трек со стандартным стрессом Accelerated. За каждых двух подручных с одним навыком добавляется +1 к нему (не выше +4).</p>
+        <p class="fxc-small">Примечание к переводу: на стр. 10, 12 и 14 текст следующей ступени навыков отсылает к высшему навыку героев. Английский оригинал отсчитывает от максимума самого врага; примеры русского издания на стр. 37–38 также используют этот вариант (+6/+5/+4 и +5/+4). Для подсказок выбран оригинальный способ расчёта.</p>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Препятствия</b> — три разных задачи</summary>
+        <p><b>Угроза (Hazard), стр. 19–20.</b> Название одновременно обозначает аспект и функцию; рейтинг обычно около максимума героев, Оружие:1–4. В свою очередь действует (атака или создание преимущества), не может быть атакована и не преодолевает. Для преодоления/создания преимущества против неё — пассивная сложность её рейтинга. Пример: «Водоворот» +3, Оружие:2, тянет пловцов в опасную зону. Персонажи могут закрыть шлюз и прекратить угрозу, а не наносить вихрю стресс.</p>
+        <p><b>Преграда (Block), стр. 21–22.</b> Название-аспект и пассивная сложность; иногда Оружие. Не действует в инициативе. Пример: затопленный проход +2, пересечение требует преодоления; при отсутствии опасности провал просто не даёт пройти. Опасная преграда может причинить вред на неудаче. Если есть способ устранить преграду/угрозу, Toolkit предлагает рискованное преодоление с рейтингом на 2 выше её обычного. Укрытие может исключить атаку или дать Броню (по оригиналу половина рейтинга преграды, минимум 1; перевод стр. 21 неоднозначен, противоречит собственному примеру).</p>
+        <p><b>Помеха (Distraction), стр. 23.</b> Название, выбор, последствие, при необходимости пассивная сложность. Пример: контрабандист уходит, пока разваливается причал с людьми. Помощь людям стоит времени; погоня оставит их в беде. Укажи значимость последствий, но не навязывай только два способа решения.</p>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Состояния</b> — как усложнить уже готовую сцену</summary>
+        <p><b>Обратный отсчёт (Countdown), стр. 25–27.</b> Три вещи: шкала, событие заполнения и результат. В «Счётчиках» создай «Закрытие шлюза», четыре деления. Триггер: +1 в конце обмена, пока работает механизм. Исход 4/4: шлюз закрыт. Если механизм остановили, отсчёт прекращается. Отсчёт может переживать сцену; используй режим «Весь мир» для плана злодея. Это ручное управление, не автоматический счётчик удачных бросков.</p>
+        <p><b>Ограничение (Limitation), стр. 28.</b> Факт или аспект, из-за которого прямое действие нежелательно. Пример: одержимый страж — родственник героя; можно ранить его, но это не тот исход, которого герой желает. Не запрещай действие, а обозначь цену.</p>
+        <p><b>Сопротивление (Resistance), стр. 29–30.</b> Иммунитет к конкретному способу действия, с двумя частями: «замок» и «ключ». Пример: живой камень невозможно ранить обычным оружием (замок), но руна на камне, если её погасить, снимает защиту (ключ). Пока руна действует, обычная атака не может причинить вред. Не закрывай сразу все возможности игроков.</p>
+      </details>
+      <details class="fxc-guide-more"><summary><b>Как собрать интересную сцену</b> — сочетание ролей</summary>
+        <p>На границе крепости громила перекрывает проход, агрессор создаёт метку и ждёт момента, подручные создают преимущества, а комендант отдаёт приказы. За воротами находятся жители с казной: «Спасти людей или задержать коменданта?» — помеха. На шкале шлюза 2/4, каждое промедление важно. Герои могут разделиться, подкупить часовых, отключить механизм или добиться уступки.</p>
+        <p>В фэнтезийной зарисовке Toolkit (стр. 36–42) Дарра, её лейтенанты и пехота работают именно в сочетании, а не как набор случайных статистик: одни контролируют зоны, другие используют положение; оборона ворот и обратный отсчёт ставят героев перед выбором. Важнее составить общую цель и связь между участниками, чем заполнять максимально длинные листы.</p>
+        <ol><li>Для каждого врага сформулируй, чего он хочет сейчас и что сделает без вмешательства героев.</li><li>Определи роль, параметры и слабость; покажи, как её можно обнаружить.</li><li>Учитывай число ходов вражеской стороны, а не только стресс. Добавляй помехи и угрозы дозированно.</li><li>Запиши условия уступки и то, что считается победой. Не отменяй достигнутое героями.</li></ol>
+        <p>Советы подготовки не обязательные правила. Примеры выше авторские.</p>
+      </details>
+      <p class="fxc-small"><b>Источники:</b> «Fate: Инструментарий противников», Indigo Games, стр. 6–30, 36–42. <a href="https://fate-srd.com/fate-adversary-toolkit/enemies" target="_blank" rel="noopener noreferrer">Оригинал: враги</a> · <a href="https://fate-srd.com/fate-adversary-toolkit/obstacles" target="_blank" rel="noopener noreferrer">Препятствия</a> · <a href="https://fate-srd.com/fate-adversary-toolkit/constraints" target="_blank" rel="noopener noreferrer">Состояния</a> · <a href="https://bookofhanz.com/" target="_blank" rel="noopener noreferrer">Book of Hanz (советы по игре)</a></p>`;
+  }
+
+  let gmSection = "rulings";
+  const gmSections = {
+    rulings: "Броски и решения",
+    scenes: "Типы сцен",
+    adversaries: "Противники",
+    environment: "Окружение",
+    scenario: "Сценарий и ведение",
+    points: "Жетоны мастера"
+  };
+
+  function gmGuide() {
+    const sections = {
+      rulings: `
       ${panel("<b>Когда бросать:</b> исход неочевиден, а и успех, и неудача что-то меняют. Если герой открывает дверь своим ключом и его никто не торопит, пусть просто откроет.")}
       <details class="fxc-guide-more"><summary><b>Назначить сложность</b> · одна дверь, три ситуации</summary>
         <ol>
@@ -1690,7 +1953,18 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         </ul>
         <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/aspects-fate-points#compelling-aspects" target="_blank" rel="noopener noreferrer">Навязывания в Fate Accelerated</a> · <a href="https://fate-srd.com/fate-core/invoking-compelling-aspects" target="_blank" rel="noopener noreferrer">Совет Fate Core: как обсуждать решение героя</a></p>
       </details>
-      <h3>Подготовка игры</h3>
+      <details class="fxc-guide-more"><summary><b>Успех ценой</b> · что именно герой теряет</summary>
+        <p>На ничьей при <b>преодолении</b> цель достигнута небольшой ценой. При провале можно оставить неудачу или предложить достичь цели серьёзной ценой. Цена не должна отменять результат. Назови конкретную цену до того, как записать успех. Игроки могут предложить вариант. Если не согласны на серьёзную цену после провала, оставь неудачу: цели не достигли, но и цену не платят. На ничьей результат по правилам — успех небольшой ценой; если предложенная цена не устраивает, сперва подберите другую небольшую цену. Если за столом решили отказаться от попытки вместо ничьи, это договорённость группы, а не отдельный исход по правилам.</p>
+        <ul><li><b>Время:</b> дверь открылась, но слишком медленно. Караульный уже сворачивает к коридору.</li>
+        <li><b>Ресурс:</b> тайник вскрыт без шума, но отмычка сломалась. Этой связкой больше не открыть следующий замок.</li>
+        <li><b>Серьёзная цена:</b> письма из сейфа добыты, но при взломе сработала тревога. Уйти незамеченными уже не получится.</li>
+        <li><b>Не цена:</b> «Сейф открыт, но письма недоступны», если целью броска были именно письма. Это неудача или другое препятствие, а не выданный успех.</li></ul>
+      </details>
+      <details class="fxc-guide-more"><summary>Если игрок не знает, какое действие выбрать</summary>
+        <p>Спроси: «Если бросок удастся, что станет правдой прямо сейчас?» Подход выбирайте после этого.</p>
+        ${actionQuickCompare()}
+      </details>
+      `, adversaries: `
       <details class="fxc-guide-more"><summary><b>Собрать противника</b> · что записать, а без чего можно обойтись</summary>
         <p><b>Начни с трёх вопросов:</b> чего он добивается сейчас, что он сделает, если герои не вмешаются, на каких условиях он перестанет им мешать? Ответы подсказывают, какие параметры ему действительно нужны.</p>
         <ol>
@@ -1701,6 +1975,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         <p><b>Пример цели в конфликте:</b> сторож хочет вернуть кассу, а не арестовать героев. «Вы получаете кассу, я ухожу» имеет смысл как предложение уступки. Если он пришёл арестовать именно героя, той же уступки может быть недостаточно.</p>
         <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/being-gamemaster" target="_blank" rel="noopener noreferrer">Быстрые NPC в Accelerated</a> · <a href="https://fate-srd.com/fate-adversary-toolkit/enemies" target="_blank" rel="noopener noreferrer">Роли противников в Adversary Toolkit</a></p>
       </details>
+      ${adversaryToolkitGuide()}
+      `, environment: `
       <details class="fxc-guide-more"><summary><b>Окружение и зоны</b> · что вынести на карту, а что оставить в заметке</summary>
         <p>Раздели место на зоны только там, где положение меняет доступные действия. Для каждой важной зоны спроси: <b>зачем сюда идти, что здесь мешает и куда отсюда можно попасть?</b></p>
         <ul>
@@ -1708,9 +1984,13 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           <li><b>Будка смотрителя.</b> Здесь аварийный рычаг. Из рампы в будку ведут запертые ворота: запиши, чем их можно открыть и какая нужна проверка, если ключа нет. Это препятствие, не противник, который сам кого-то атакует.</li>
           <li><b>Под настилом.</b> Можно пройти в обход по отливу. Если прилив начинает подниматься, держи в заметке отсчёт: «Отмечаю деление в конце каждого обмена. На третьем вода закрывает обход». Скажи игрокам, что уровень воды растёт, чтобы они могли учесть риск.</li>
         </ul>
-        <p>На карте оставь только то, с чем игроки могут взаимодействовать сейчас. Скрытый маршрут, момент смены караула и условия срабатывания храни в заметке мастера. Не выдавай бесплатный призыв просто потому, что у зоны есть аспект.</p>
+        <p>На карте оставь только то, с чем игроки могут взаимодействовать сейчас. Скрытый маршрут, момент смены караула и условия срабатывания храни в заметке мастера. Само наличие аспекта не даёт бесплатный призыв по умолчанию.</p>
+        <h4>Дополнительные правила Toolkit (стр. 31–34)</h4>
+        <p>Если игроки игнорируют окружение, заранее раздай ограниченный запас бесплатных призывов аспектов зоны. Варианты книги: один общий на зону; два каждому персонажу; либо один каждого аспекта каждому персонажу. Последний вариант заметно усиливает героев. Это опция, не обязательная выдача.</p>
+        <p><b>Условная зона:</b> «рядом с целью», «выше цели» — позиция относительно объекта. <b>Подвижная:</b> свет фонаря движется вместе с носителем. <b>Абстрактная:</b> «под наблюдением» на балу; не обязательно привязана к клеткам карты. Герой может одновременно находиться в двух логически совместимых зонах.</p>
         <p class="fxc-small"><a href="https://fate-srd.com/fate-adversary-toolkit/using-environments" target="_blank" rel="noopener noreferrer">Окружение в Adversary Toolkit</a> · <a href="https://fate-srd.com/fate-core/setting-scene" target="_blank" rel="noopener noreferrer">Аспекты сцены и зоны в Core</a></p>
       </details>
+      `, scenario: `
       <details class="fxc-guide-more"><summary><b>Подготовить сценарий</b> · задача, открытые вопросы, сопротивление, первая сцена</summary>
         <ol>
           <li><b>Задача.</b> Напиши, что уже происходит, кого это задевает и что случится без вмешательства. Начать можно с аспекта героя, угрозы в мире или их столкновения. Пример: у героини аспект «Последняя переправа — моя». Управляющий отдаёт паром в счёт чужого долга; завтра деревне не на чем будет возить лекарства.</li>
@@ -1728,10 +2008,12 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           <li><b>На выходе:</b> когда ответ уже получен или ситуация изменилась, зафиксируй итог и переходи дальше. Если паром ушёл, не требуй ещё один бросок, чтобы определить, ушёл ли он. Следующая сцена может быть про то, как герои доберутся до другого берега.</li>
         </ol>
       </details>
+      `, points: `
       <details class="fxc-guide-more"><summary><b>Запас жетонов мастера</b> · не путать с наградами игрокам</summary>
         <p>В начале сцены у NPC общий запас: по одному жетону на каждого присутствующего персонажа игрока. Из него NPC оплачивают призывы. Жетоны за навязывания игрокам из этого запаса не вычитаются. Если игрок навязал аспект NPC, жетон поступает в запас; если это завершило сцену или NPC уступил, соответствующие жетоны идут в запас следующей сцены.</p>
         <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/aspects-fate-points" target="_blank" rel="noopener noreferrer">Запас мастера в Accelerated</a></p>
       </details>
+      `, scenes: `
       <h3>Как разыграть сцену</h3>
       <p class="fxc-small"><b>Разница:</b> испытание отвечает «что нам удалось сделать?», состязание — «кто из соперников добился цели первым?».</p>
       <details class="fxc-guide-more"><summary><b>Испытание</b> · сводим последствия, счётчика побед нет</summary>
@@ -1778,18 +2060,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         <li><b>Допрос:</b> обе стороны давят на уязвимости друг друга, и возможен ментальный вред. Если они лишь спорят, чтобы убедить судью, это состязание.</li>
         <li><b>Погоня превращается в конфликт:</b> беглец бросает попытку добежать до лодки и вступает в схватку, чтобы вырубить преследователя.</li></ul>
       </details>
-      <details class="fxc-guide-more"><summary><b>Успех ценой</b> · что именно герой теряет</summary>
-        <p>На ничьей при <b>преодолении</b> цель достигнута небольшой ценой. При провале можно оставить неудачу или предложить достичь цели серьёзной ценой. Цена не должна отменять результат. Назови конкретную цену до того, как записать успех. Игроки могут предложить вариант. Если не согласны на серьёзную цену после провала, оставь неудачу: цели не достигли, но и цену не платят. На ничьей результат по правилам — успех небольшой ценой; если предложенная цена не устраивает, сперва подберите другую небольшую цену. Если за столом решили отказаться от попытки вместо ничьи, это договорённость группы, а не отдельный исход по правилам.</p>
-        <ul><li><b>Время:</b> дверь открылась, но слишком медленно. Караульный уже сворачивает к коридору.</li>
-        <li><b>Ресурс:</b> тайник вскрыт без шума, но отмычка сломалась. Этой связкой больше не открыть следующий замок.</li>
-        <li><b>Серьёзная цена:</b> письма из сейфа добыты, но при взломе сработала тревога. Уйти незамеченными уже не получится.</li>
-        <li><b>Не цена:</b> «Сейф открыт, но письма недоступны», если целью броска были именно письма. Это неудача или другое препятствие, а не выданный успех.</li></ul>
-      </details>
-      <details class="fxc-guide-more"><summary>Если игрок не знает, какое действие выбрать</summary>
-        <p>Спроси: «Если бросок удастся, что станет правдой прямо сейчас?» Подход выбирайте после этого.</p>
-        ${actionQuickCompare()}
-      </details>
-      <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/challenges-contests-and-conflicts" target="_blank" rel="noopener noreferrer">Правила сцен Fate Accelerated</a> · <a href="https://fate-srd.com/fate-accelerated/how-do-stuff-outcomes-actions-and-approaches" target="_blank" rel="noopener noreferrer">Четыре действия</a></p>`;
+      <p class="fxc-small"><a href="https://fate-srd.com/fate-accelerated/challenges-contests-and-conflicts" target="_blank" rel="noopener noreferrer">Правила сцен Fate Accelerated</a> · <a href="https://fate-srd.com/fate-accelerated/how-do-stuff-outcomes-actions-and-approaches" target="_blank" rel="noopener noreferrer">Четыре действия</a></p>`
+    };
+    return `<nav class="fxc-gm-subnav" aria-label="Разделы справочника мастера">${Object.entries(gmSections).map(([id,label]) => `<button type="button" data-gm-section="${id}" aria-pressed="${id === gmSection}">${label}</button>`).join("")}</nav>
+      <h3>${gmSections[gmSection]}</h3>
+      ${sections[gmSection]}`;
   }
 
   function guideBody() {
@@ -1977,11 +2252,21 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         return;
       }
 
+      const sub = e.target.closest("[data-gm-section]");
+      if (sub && tab === "gm" && isGuideGM() && Object.hasOwn(gmSections, sub.dataset.gmSection)) {
+        gmSection = sub.dataset.gmSection;
+        guide.querySelector(".fxc-body").scrollTop = 0;
+        renderGuide();
+        guide.querySelector(`[data-gm-section="${gmSection}"]`)?.focus({preventScroll:true});
+        return;
+      }
+
       const t = e.target.closest("[data-tab]");
 
       if (t) {
         if (!canViewGuideTab(t.dataset.tab)) return;
         tab = t.dataset.tab;
+        if (t.dataset.guideJump === "conflict" && tab === "gm") gmSection = "scenes";
         guide.querySelector(".fxc-body").scrollTop = 0;
         renderGuide();
         if (t.dataset.guideJump === "conflict" && tab === "gm") {
@@ -2481,6 +2766,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     sync();
 
     Hooks.on("canvasReady", sync);
+    Hooks.on("canvasTearDown", () => {for(const [k,s] of cards)if(s.shared || !k.startsWith(personalKeyPrefix)){removeCardNodes(s);cards.delete(k);}});
+    Hooks.on("updateScene", scene => {if(scene.id===activeScene()?.id)sync();});
     Hooks.on("canvasPan", () => {
       for (const s of cards.values()) if (s.portrait.mode === "float") placePortrait(s);
     });
@@ -2503,7 +2790,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     Hooks.on(
       "updateActor",
       actor => {
-        if (actor?.id && personalActorIds.has(actor.id) && !personalSource(actor.id)) sync();
+        if (actor?.id && ((personalActorIds.has(actor.id) && !personalSource(actor.id)) || sharedActors()[actor.id])) sync();
         else { refreshActor(actor); actorMenu(); }
       }
     );
@@ -2528,7 +2815,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     });
 
     console.info(
-      "FateX Scene Kit 0.6.22 ready"
+      `FateX Scene Kit ${game.modules?.get?.(NS)?.version ?? ""} ready`
     );
   }
 

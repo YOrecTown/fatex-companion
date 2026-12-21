@@ -62,6 +62,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function button(action,label,{id="",args="",disabled=false}={}) {
     return `<button type="button" data-fxsa="${action}" ${id ? `data-id="${esc(id)}"` : ""} ${args} ${disabled ? "disabled" : ""}>${label}</button>`;
   }
+  const editIcon = '<i aria-hidden="true" class="fa-solid fa-pen"></i>';
+  const deleteIcon = '<i aria-hidden="true" class="fa-solid fa-trash"></i>';
   const visibilityIcon = hidden => '<i aria-hidden="true" class="fa-solid fa-eye'+(hidden ? "-slash" : "")+'"></i>';
   const placementInfo = {
     screen: {name:"К экрану", hint:"Не двигается вместе с картой. Каждый расставляет эти карточки у себя."},
@@ -147,7 +149,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       <div class="fxsa-tag-head" ${!row.map || isGM() ? 'data-fxsa-drag="tag"' : ""}>
         ${!row.map || isGM() ? '<span aria-hidden="true" class="fxsa-grip">⠿</span>' : ""}
         <div class="fxsa-text">${esc(row.text)}</div>
-      ${isGM() ? button("visibility",visibilityIcon(false),{id:row.id,args:'title="Скрыть для всех" aria-label="Скрыть для всех"',disabled:inFlight}) : ""}</div>${placementBadge(row)}${counters(row)}</article>`).join("");
+      ${isGM() ? `<div class="fxsa-tag-actions">
+        ${button("edit-live",editIcon,{id:row.id,args:'title="Изменить аспект" aria-label="Изменить аспект"',disabled:inFlight})}
+        ${button("visibility",visibilityIcon(false),{id:row.id,args:'title="Скрыть для всех" aria-label="Скрыть для всех"',disabled:inFlight})}
+        ${button("delete-live",deleteIcon,{id:row.id,args:'title="Удалить со сцены" aria-label="Удалить со сцены"',disabled:inFlight})}
+      </div>` : ""}</div>${placementBadge(row)}${counters(row)}</article>`).join("");
     for (const node of overlay.querySelectorAll(".fxsa-tag[data-mode=map]")) {
       mapTags.set(node.dataset.id, {node,map:rows.find(row=>row.id===node.dataset.id).map});
     }
@@ -281,11 +287,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if (isGM() && tab==="drafts") {
       model ??= readDrafts();
       const group=model.groups.find(g=>g.id===activeGroup) ?? model.groups[0];
-      body.innerHTML=groupMenu(group)+model.drafts.filter(x=>x.group===group.id).map(x=>{
+      body.innerHTML='<p class="fxsa-small">Заготовки мастера, которые можно использовать повторно. Игроки их не видят.</p>'+button("new-draft","+ Заготовка")+groupMenu(group)+model.drafts.filter(x=>x.group===group.id).map(x=>{
         const live=rows.find(y=>y.id===x.id);
         return `<article class="fxsa-card"><div class="fxsa-text">${esc(x.text)}</div>
           <div class="fxsa-inline">${publishControls(doc,x,live)} ${button("edit","Изменить",{id:x.id})}
-          ${button("remove-draft","Удалить черновик",{id:x.id,disabled:Boolean(live)||inFlight})}</div></article>`;
+          ${button("remove-draft","Удалить заготовку",{id:x.id,disabled:Boolean(live)||inFlight})}</div></article>`;
       }).join("");
     } else {
       const visible=isGM() ? rows : rows.filter(row=>!row.hidden);
@@ -295,10 +301,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
           <div class="fxsa-status">${row.hidden ? "Скрыт для всех · " : ""}${placementBadge(row)}</div>
           <div class="fxsa-text">${esc(row.text)}</div>${counters(row)}
           ${isGM() ? `${placementControls(row)}<div class="fxsa-inline">
+            ${button("edit-live",editIcon+" Изменить",{id:row.id,disabled:inFlight})}
             ${button("visibility",visibilityIcon(row.hidden)+(row.hidden ? " Показать всем" : " Скрыть"),{id:row.id,disabled:inFlight})}
-            <details class="fxsa-extra"><summary>Ещё</summary><div class="fxsa-inline">
-              ${button("unpublish","В черновики",{id:row.id,disabled:inFlight})}
-            </div></details></div>` : ""}</article>`).join("") || '<p class="fxsa-small">На сцене пока нет аспектов.</p>'}
+            ${button("delete-live",deleteIcon+" Удалить со сцены",{id:row.id,disabled:inFlight})}
+            ${button("unpublish","В библиотеку",{id:row.id,disabled:inFlight,args:'title="Убрать со сцены и сохранить для повторного использования"'})}</div>` : ""}</article>`).join("") || '<p class="fxsa-small">На сцене пока нет аспектов.</p>'}
         ${visible.some(x=>!x.map && !x.hidden) ? button("reset-screen","Сбросить мою раскладку") : ""}`;
     }
     positionBoard();
@@ -328,7 +334,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     tabs.className="fxsa-board-tabs";
     tabs.setAttribute("aria-label","Разделы аспектов сцены");
     tabs.innerHTML=button("tab",'На сцене <span class="fxsa-count"></span>',{id:"scene"})
-      +(isGM() ? button("tab","Черновики",{id:"drafts"})+button("new","+ Новый аспект") : "");
+      +(isGM() ? button("tab","Библиотека",{id:"drafts"})+button("new","+ Новый аспект") : "");
     panel.querySelector(".fxsa-body").before(tabs);
     document.body.append(panel);
     bindWindow(panel);
@@ -383,6 +389,54 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       }
     }
   }
+  async function editSceneAspect(id=null) {
+    if (editorOpen || inFlight || !isGM()) return;
+    const doc=scene();
+    if (!doc) return report("Сначала открой сцену.");
+    const original=id ? published(doc).find(x=>x.id===id) : null;
+    if (id && !original) return;
+    editorOpen=true;
+    try {
+      const result=await foundry.applications.api.DialogV2.input({
+        modal:false, window:{title:original ? "Изменить аспект сцены" : "Новый аспект сцены"},
+        content:`<label class="fxsa-label">Текст аспекта<textarea name="text" rows="3" maxlength="${MAX_TEXT}" required>${esc(original?.text ?? "")}</textarea></label>`,
+        ok:{label:original ? "Сохранить" : "Показать на сцене"}, rejectClose:false,
+        render:(_event,dialog)=>{dialog.bringToFront();dialog.element.querySelector("textarea")?.focus({preventScroll:true});}
+      });
+      const value=short(result?.text,MAX_TEXT);
+      if (!value || !isGM() || scene()!==doc) return;
+      await updateOnScene(rows=>{
+        if (original) {
+          const latest=rows.find(x=>x.id===id);
+          if (!latest || latest.text!==original.text) {report("Аспект уже изменился. Открой его снова.");return null;}
+          return {rows:rows.map(x=>x.id===id ? {...x,text:value} : x)};
+        }
+        if (rows.length>=LIMIT) {report("Достигнут предел аспектов на сцене.");return null;}
+        return {rows:[...rows,{id:uid(),text:value,players:0,gm:0}],saved:()=>{tab="scene";}};
+      });
+    } finally { editorOpen=false; }
+  }
+  async function deleteSceneAspect(id) {
+    if (editorOpen || inFlight || !isGM()) return;
+    const doc=scene(), original=published(doc).find(x=>x.id===id);
+    if (!original) return;
+    editorOpen=true;
+    try {
+      const yes=await foundry.applications.api.DialogV2.confirm({
+        window:{title:"Удалить аспект со сцены?"},
+        content:`<p>${esc(original.text)}</p><p>Аспект и его бесплатные призывы исчезнут со сцены. Если он есть в библиотеке, заготовка останется.</p>`,
+        rejectClose:false
+      });
+      if (yes!==true || !isGM() || scene()!==doc) return;
+      await updateOnScene(rows=>{
+        const latest=rows.find(x=>x.id===id);
+        if (!latest || JSON.stringify(latest)!==JSON.stringify(original)) {
+          report("Аспект изменился. Проверь его и повтори удаление.");return null;
+        }
+        return {rows:rows.filter(x=>x.id!==id),saved:()=>clearPos(screenKey(doc,id))};
+      });
+    } finally {editorOpen=false;}
+  }
   async function openEditor(item) {
     if (editorOpen || !isGM()) return;
     model ??= readDrafts();
@@ -390,9 +444,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     editorOpen=true;
     try {
       const result=await foundry.applications.api.DialogV2.input({
-        modal:false, window:{title:item ? "Изменить черновик аспекта" : "Новый аспект сцены"},
+        modal:false, window:{title:item ? "Изменить заготовку" : "Новая заготовка аспекта"},
         content:`<label class="fxsa-label">Текст аспекта<textarea name="text" rows="3" maxlength="${MAX_TEXT}" required>${esc(previous ?? "")}</textarea></label>`,
-        ok:{label:"Сохранить в черновики"}, rejectClose:false,
+        ok:{label:"Сохранить в библиотеку"}, rejectClose:false,
         render:(_event,dialog)=>{dialog.bringToFront();dialog.element.querySelector("textarea")?.focus({preventScroll:true});}
       });
       const text=short(result?.text,MAX_TEXT);
@@ -432,6 +486,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       return;
     }
     if (!isGM()) return;
+    if (action==="new") return editSceneAspect();
+    if (action==="edit-live") return editSceneAspect(id);
+    if (action==="delete-live") return deleteSceneAspect(id);
     if (action==="cancel-publish") { choosing=null;return render(); }
     if (action==="visibility") {
       return updateOnScene(rows=>rows.some(row=>row.id===id) ? {rows:rows.map(row=>row.id===id ? {...row,hidden:!row.hidden} : row)} : null);
@@ -448,7 +505,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       activeGroup=id;choosing=null;return render();
     }
     if (["add-group","add-subgroup","rename-group","remove-group"].includes(action)) return groupAction(action);
-    if (action==="new") return openEditor(null);
+    if (action==="new-draft") return openEditor(null);
     const draft=model.drafts.find(x=>x.id===id);
     if (action==="edit" && draft) return openEditor(draft);
     if (action==="remove-draft" && draft && !published(scene()).some(x=>x.id===id)) {
@@ -480,6 +537,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         if (!draft && model.drafts.length>=LIMIT) {report("Нет места для черновика. Удали ненужный черновик и попробуй снова.");return null;}
         return {rows:rows.filter(x=>x.id!==id), saved:()=>{
           const local=draft ?? {id,group:ROOT,text:current.text};
+          local.text=current.text;
           local.restored={scene:doc.id,players:current.players,gm:current.gm};
           if (!draft) model.drafts.push(local);
           save();
