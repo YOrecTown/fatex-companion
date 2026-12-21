@@ -1,4 +1,5 @@
 import {bindWindow, raiseWindow} from "./window-layer.mjs";
+import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
 
 /* FateX Scene Kit | Foundry VTT 14 | FateX */
 (() => {
@@ -48,27 +49,27 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   const localKey = k => `${NS}:collapsed:${game.world.id}:${game.user.id}:${k}`;
   function readCollapsed(k) {
-    try { return localStorage.getItem(localKey(k)) === "1"; }
+    try { return prefGet(localKey(k)) === "1"; }
     catch { return false; }
   }
   function saveCollapsed(k, value) {
     try {
-      if (value) localStorage.setItem(localKey(k), "1");
-      else localStorage.removeItem(localKey(k));
+      if (value) prefSet(localKey(k), "1");
+      else prefRemove(localKey(k));
     } catch { /* The in-memory state works without storage. */ }
   }
 
   const layoutKey = k => localKey(k).replace(":collapsed:", ":layout:");
   function readPersonalLayout(k) {
     try {
-      const layout = JSON.parse(localStorage.getItem(layoutKey(k)));
+      const layout = JSON.parse(prefGet(layoutKey(k)));
       return layout?.layout === "overlay-v2" ? normalize(layout) : null;
     } catch { return null; }
   }
   function savePersonalLayout(k, layout) {
     try {
-      if (layout) localStorage.setItem(layoutKey(k), JSON.stringify(layout));
-      else localStorage.removeItem(layoutKey(k));
+      if (layout) prefSet(layoutKey(k), JSON.stringify(layout));
+      else prefRemove(layoutKey(k));
     } catch { /* The in-memory layout works until reload. */ }
   }
 
@@ -142,13 +143,13 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   function loadOpenActors() {
     try {
-      const ids = JSON.parse(localStorage.getItem(personalActorIdsKey())) ?? [];
+      const ids = JSON.parse(prefGet(personalActorIdsKey())) ?? [];
       personalActorIds = new Set(Array.isArray(ids) ? ids.filter(x => typeof x === "string") : []);
     } catch { personalActorIds = new Set(); }
   }
 
   function saveOpenActors() {
-    try { localStorage.setItem(personalActorIdsKey(),JSON.stringify([...personalActorIds])); }
+    try { prefSet(personalActorIdsKey(),JSON.stringify([...personalActorIds])); }
     catch { /* Local choices still work without persistent storage. */ }
   }
 
@@ -159,12 +160,12 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function locallyClosed(k){
     const id=closedCardKey(k);
     if(closedMemory.has(id))return true;
-    try{return localStorage.getItem(id)==="1";}catch{return false;}
+    try{return prefGet(id)==="1";}catch{return false;}
   }
   function setCardClosed(k,value){
     const id=closedCardKey(k);
     if(value)closedMemory.add(id);else closedMemory.delete(id);
-    try{if(value)localStorage.setItem(id,"1");else localStorage.removeItem(id);}catch{}
+    try{if(value)prefSet(id,"1");else prefRemove(id);}catch{}
   }
   function openActorCard(id) {
     const source = publishedSource(id) ?? personalSource(id);
@@ -325,6 +326,30 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   const mapCard = s => s.shared && (s.preview ?? s.cfg).anchor==="map";
 
+  // These are DOM overlays, not canvas objects. Enforce their actual viewport
+  // dimensions even if another UI stylesheet scales an ancestor or the card.
+  // Read back the CSS geometry and compensate without changing saved map data.
+  function restoreOverlayGeometry(node){
+    if(!node.classList.contains("fxc-map-fixed"))return;
+    node.classList.remove("fxc-map-fixed");
+    node.style.removeProperty("transform");
+  }
+  function mapOverlayGeometry(node,x,y){
+    node.classList.add("fxc-map-fixed");
+    node.style.left=x+"px";node.style.top=y+"px";
+    node.style.setProperty("transform","none","important");
+    const r=node.getBoundingClientRect();
+    const style=getComputedStyle(node);
+    const lw=parseFloat(style.width)||node.offsetWidth, lh=parseFloat(style.height)||node.offsetHeight;
+    const sx=lw>0?r.width/lw:1, sy=lh>0?r.height/lh:1;
+    if(!Number.isFinite(sx)||!Number.isFinite(sy)||sx<=0||sy<=0)return;
+    const dx=x-r.left,dy=y-r.top;
+    if(Math.abs(dx)>0.1)node.style.left=(x+dx/sx)+"px";
+    if(Math.abs(dy)>0.1)node.style.top=(y+dy/sy)+"px";
+    if(Math.abs(sx-1)>0.003||Math.abs(sy-1)>0.003)
+      node.style.setProperty("transform","scale("+(1/sx)+","+(1/sy)+")","important");
+  }
+
   function position(state) {
     const d = state.preview ?? (state.shared ? state.cfg : state.localCfg ?? state.cfg);
     const sw = innerWidth, sh = innerHeight, map=mapCard(state);
@@ -340,9 +365,12 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       : Math.min(Math.max(MIN_H,d.h),Math.max(180,sh-12));
     const x=map?p.x:clamp(p.x,0,Math.max(0,sw-w));
     const y=map?p.y:clamp(p.y,0,Math.max(0,sh-(state.collapsed?(state.el.querySelector(".fxc-head")?.offsetHeight||50):h)));
+    if(!map)restoreOverlayGeometry(state.el);
     Object.assign(state.el.style,{
-      left:x+"px",top:y+"px",width:w+"px",height:state.collapsed?"auto":h+"px",transform:"none"
+      left:x+"px",top:y+"px",width:w+"px",height:state.collapsed?"auto":h+"px"
     });
+    if(map)mapOverlayGeometry(state.el,x,y);
+    else state.el.style.transform="none";
     placePortrait(state);placeChips(state);
   }
 
@@ -800,7 +828,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   const realPortrait = actor => actor?.img && !/(^|\/)mystery-man\.svg(?:[?#]|$)/i.test(actor.img);
   function portraitLoad(k) {
     try {
-      const p = JSON.parse(localStorage.getItem(portraitKey(k)));
+      const p = JSON.parse(prefGet(portraitKey(k)));
       if (p && ["card","dock","float"].includes(p.mode) && portraitSides.includes(p.side) &&
         ["offset","size","x","y"].every(n => Number.isFinite(p[n]))) return {...p,size:clamp(p.size,140,520)};
     } catch { /* Optional local preferences. */ }
@@ -811,7 +839,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if(game.user.isGM) writeShared(s,{portrait:sharedPortrait(s.portrait)});
       return;
     }
-    try { localStorage.setItem(portraitKey(s.key), JSON.stringify(s.portrait)); }
+    try { prefSet(portraitKey(s.key), JSON.stringify(s.portrait)); }
     catch { /* Keep the current layout in memory. */ }
   }
   function portraitDock(r,x,y) {
@@ -867,8 +895,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       }
       ({x,y}=q);
     }
-    node.style.left=(strict?x:clamp(x,4,Math.max(4,vw-width-4)))+"px";
-    node.style.top=(strict?y:clamp(y,4,Math.max(4,vh-node.offsetHeight-4)))+"px";
+    if(strict)mapOverlayGeometry(node,x,y);
+    else {restoreOverlayGeometry(node);node.style.left=clamp(x,4,Math.max(4,vw-width-4))+"px";node.style.top=clamp(y,4,Math.max(4,vh-node.offsetHeight-4))+"px";}
     if (!floating) node.style.zIndex=s.el.style.zIndex || "105";
     placeChips(s);
   }
@@ -1028,7 +1056,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   const normChips=p=>({image:safeChipImage(p?.image),external:p?.external===true,
     side:portraitSides.includes(p?.side)?p.side:chipsDefault.side,
     offset:Number.isFinite(p?.offset)?clamp(p.offset,0,1):chipsDefault.offset});
-  function chipsLoad(k){try{return normChips(JSON.parse(localStorage.getItem(chipsKey(k))));}catch{return {...chipsDefault};}}
+  function chipsLoad(k){try{return normChips(JSON.parse(prefGet(chipsKey(k))));}catch{return {...chipsDefault};}}
   function sharedPortrait(p){
     const mode=["card","dock","float"].includes(p?.mode)?p.mode:"card";
     const q=mode==="float" ? portraitClient(p) : null;
@@ -1043,10 +1071,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     s.shared=!!record; s.sharedScene=s.shared?activeScene()?.id:null;
     if(record){
       if(s.sharedWrite || s.cardDrag || s.portraitDrag || s.chipsDrag) return;
-      s.cfg=normalize(record);s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=normChips(record.chips);
+      s.cfg=normalize(record);s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=record.chips?normChips(record.chips):(game.user.isGM?chipsLoad(s.key):{...chipsDefault});
     }else if(was){
       s.portrait=portraitLoad(s.key); s.chips=chipsLoad(s.key);
-      s.cfg=t.cardKey?normalize():normalize(config(t));
+      s.cfg=t.cardKey?normalize():normalize(config(t));s.localCfg=readPersonalLayout(s.key);
     }
   }
   async function setSharedRecord(scene,t,record){
@@ -1069,7 +1097,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       const latest=sceneToken(s.key), record=sharedRecord(latest);
       if(!latest||!record)return;
       await setSharedRecord(scene,latest,{...record,...fields,pinned:true});
-    }).catch(fail).finally(()=>{if(s.sharedWrite===next){s.sharedWrite=null;sync();}});
+      return true;
+    }).catch(err=>{fail(err);return false;}).finally(()=>{if(s.sharedWrite===next){s.sharedWrite=null;sync();}});
     s.sharedWrite=next;return next;
   }
   async function toggleShared(s,t){
@@ -1077,7 +1106,16 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     if(!game.user.isGM || !scene || s.sharedWrite || s.busy)return;
     s.busy=true;
     try{
-      if(s.shared){await setSharedRecord(scene,t,null);}
+      if(s.shared){
+        // Keep the just-used visual configuration when withdrawing the shared card.
+        const r=s.el.getBoundingClientRect();
+        const layout=normalize({...s.cfg,anchor:"screen",x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight)});
+        const {fx,fy,...basePortrait}=s.portrait;
+        const portrait={...basePortrait,scene:null,...(s.portrait.mode==="float"?{x:(fx??0.1)*innerWidth,y:(fy??0.1)*innerHeight}:{})};
+        const saved=await Promise.all([prefSet(layoutKey(s.key),JSON.stringify(layout)),prefSet(portraitKey(s.key),JSON.stringify(portrait)),prefSet(chipsKey(s.key),JSON.stringify(normChips(s.chips)))]);
+        if(saved.some(v=>!v)){ui.notifications.warn("Сначала сохраните оформление карточки; общая карточка оставлена без изменений.");return;}
+        await setSharedRecord(scene,t,null);
+      }
       else {
         const confirm=await foundry.applications.api.DialogV2.confirm({
           window:{title:"Закрепить карточку для всех?"},
@@ -1122,9 +1160,18 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       ${c.external?`<button type="button" data-action="chip-side" title="Переставить жетоны на другую сторону">${sideLabels[c.side]} ↻</button>`:""}</div>`:""}</div>`;
   }
   function chipSave(s){
-    if(s.shared)return writeShared(s,{chips:normChips(s.chips)});
-    try{localStorage.setItem(chipsKey(s.key),JSON.stringify(s.chips));}catch{}
-    return Promise.resolve();
+    if(!canArrangeChips(s))return Promise.resolve(false);
+    const chips=normChips(s.chips);
+    const saved=prefSet(chipsKey(s.key),JSON.stringify(chips));
+    if(!s.shared)return saved;
+    // The scene record remains authoritative for all players; the GM's
+    // own preference is a backup and survives an unpin/reopen.
+    return Promise.all([saved,writeShared(s,{chips})]).then(([,ok])=>{
+      const current=sharedRecord(sceneToken(s.key));
+      if(ok&&current&&normChips(current.chips).image===chips.image&&normChips(current.chips).external===chips.external&&normChips(current.chips).side===chips.side)return true;
+      ui.notifications.warn("Не удалось подтвердить сохранение общих жетонов. Личная настройка сохранена, но положение на сцене не подтверждено.");
+      return false;
+    });
   }
   function redrawCard(s){const t=sceneToken(s.key);if(cards.get(s.key)===s && t?.actor)render(s,t);}
   async function chipAction(s,action){
@@ -1136,7 +1183,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         const picker=new Picker({type:"image",current:s.chips.image,callback:async path=>{
           if(cards.get(s.key)!==s || !canArrangeChips(s) || s.shared!==oldShared || s.sharedScene!==oldScene)return;
           const image=safeChipImage(path);if(!image)return;
-          s.chips.image=image;redrawCard(s);await chipSave(s);
+          s.chips.image=image;redrawCard(s);if(await chipSave(s))ui.notifications.info("Изображение жетонов сохранено.");
         }});
         await picker.render(true);
       }catch(err){fail(err);}
@@ -1180,8 +1227,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const anchor=anchorFor(side);
     const x=side==="left"?anchor.left-w-gap:side==="right"?anchor.right+gap:r.left+(r.width-w)*c.offset;
     const y=side==="top"?anchor.top-h-gap:side==="bottom"?anchor.bottom+gap:r.top+(r.height-h)*c.offset;
-    node.style.left=(strict?x:clamp(x,4,Math.max(4,vw-w-4)))+"px";
-    node.style.top=(strict?y:clamp(y,4,Math.max(4,vh-h-4)))+"px";
+    if(strict)mapOverlayGeometry(node,x,y);
+    else {restoreOverlayGeometry(node);node.style.left=clamp(x,4,Math.max(4,vw-w-4))+"px";node.style.top=clamp(y,4,Math.max(4,vh-h-4))+"px";}
     node.style.zIndex=s.el.style.zIndex||"105";
   }
   function bindChips(s){
@@ -2221,7 +2268,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     };
     let saved=null, drag=null;
     try {
-      const p=JSON.parse(localStorage.getItem(positionKey()));
+      const p=JSON.parse(prefGet(positionKey()));
       if(Number.isFinite(p?.x)&&Number.isFinite(p?.y)) saved=p;
     } catch { /* Optional local preference. */ }
     if(saved) place(saved);else {const r=el.getBoundingClientRect();place({x:r.left,y:r.top});}
@@ -2252,7 +2299,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if(!commit) {place({x:old.left,y:old.top});return;}
       const r=el.getBoundingClientRect();
       saved={x:r.left,y:r.top};
-      try {localStorage.setItem(positionKey(),JSON.stringify(saved));} catch {}
+      try {prefSet(positionKey(),JSON.stringify(saved));} catch {}
     };
     handle.addEventListener("pointermove",move);
     handle.addEventListener("pointerup",e=>finish(e,true));
@@ -2429,7 +2476,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     return cleanFontId(id,custom)==="default"?"Arial, sans-serif":'"'+family+'", Arial, sans-serif';
   }
   function loadFonts() {
-    try { personalFonts=normalizeFonts(JSON.parse(localStorage.getItem(fontKey()))); }
+    try { personalFonts=normalizeFonts(JSON.parse(prefGet(fontKey()))); }
     catch { personalFonts={...defaultFonts}; }
   }
   function applyFonts() {
@@ -2856,7 +2903,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     form.addEventListener("submit",e=>{
       e.preventDefault();
       personalFonts=normalizeFonts({...draft,cards:controls.cards.checked,sheets:controls.sheets.checked});
-      try { localStorage.setItem(fontKey(),JSON.stringify(personalFonts)); } catch {}
+      try { prefSet(fontKey(),JSON.stringify(personalFonts)); } catch {}
       applyFonts();toggleFonts();
     });
     panel.querySelector("[data-font-reset]").addEventListener("click",()=>{
@@ -3176,12 +3223,18 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     Hooks.on("canvasReady", sync);
     Hooks.on("canvasTearDown", () => {for(const [k,s] of cards)if(s.shared || !k.startsWith(personalKeyPrefix)){removeCardNodes(s);cards.delete(k);}});
     Hooks.on("updateScene", scene => {if(scene.id===activeScene()?.id)sync();});
-    Hooks.on("canvasPan", () => {
-      for (const s of cards.values()) {
+    let panFrame=0;
+    const reposition=()=>{
+      for(const s of cards.values()){
         if(s.cardDrag)continue;
-        if(s.shared && s.cfg.anchor==="map")position(s);
+        if(mapCard(s))position(s);
         else if(s.portrait.mode==="float")placePortrait(s);
       }
+    };
+    Hooks.on("canvasPan",()=>{
+      reposition();
+      // Foundry may refresh the stage transform on the next animation frame.
+      if(!panFrame)panFrame=requestAnimationFrame(()=>{panFrame=0;reposition();});
     });
     Hooks.on("createActor", sync);
     Hooks.on("deleteActor", actor => {

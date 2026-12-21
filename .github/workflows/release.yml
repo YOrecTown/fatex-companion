@@ -29,8 +29,8 @@ jobs:
           if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) throw Error("Invalid repository");
           const m = JSON.parse(fs.readFileSync("module.json", "utf8"));
           if (m.id !== "fatex-companion" || tag !== "v" + m.version) throw Error("Tag does not match module.json");
-          const expected = ["companion.js", "scene-aspects.js", "companion.css", "scene-aspects.css", "scene-trackers.js", "scene-trackers.css", "window-layer.mjs"];
-          const entries = [...m.esmodules, ...m.styles, "window-layer.mjs"];
+          const expected = ["companion.js", "scene-aspects.js", "companion.css", "scene-aspects.css", "scene-trackers.js", "scene-trackers.css", "window-layer.mjs", "personal-preferences.mjs"];
+          const entries = [...m.esmodules, ...m.styles, "window-layer.mjs", "personal-preferences.mjs"];
           if (entries.length !== expected.length || new Set(entries).size !== expected.length ||
               !entries.every(file => expected.includes(file) && fs.statSync(file).isFile())) {
             throw Error("Unexpected module entry points or missing dependency");
@@ -42,10 +42,10 @@ jobs:
           NODE
       - name: Pack and verify Foundry module
         run: |
-          for f in companion.js scene-aspects.js scene-trackers.js window-layer.mjs; do
+          for f in companion.js scene-aspects.js scene-trackers.js window-layer.mjs personal-preferences.mjs; do
             node --input-type=module --check < "$f"
           done
-          zip -j module.zip module.json companion.js companion.css scene-aspects.js scene-aspects.css scene-trackers.js scene-trackers.css window-layer.mjs
+          zip -j module.zip module.json companion.js companion.css scene-aspects.js scene-aspects.css scene-trackers.js scene-trackers.css window-layer.mjs personal-preferences.mjs
           unzip -t module.zip
           unzip -p module.zip module.json | cmp - module.json
       - name: Publish as the latest release

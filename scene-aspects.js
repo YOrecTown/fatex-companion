@@ -1,4 +1,5 @@
 import {bindWindow, raiseWindow} from "./window-layer.mjs";
+import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
 /* FateX Companion: a scene board, separate from character cards. */
 (() => {
   "use strict";
@@ -101,14 +102,14 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     return {x:fit(pt.x,rect.width,innerWidth),y:fit(pt.y,rect.height,innerHeight)};
   }
   function readPos(key) {
-    try { return point(JSON.parse(localStorage.getItem(layoutKey(key)))); }
+    try { return point(JSON.parse(prefGet(layoutKey(key)))); }
     catch { return null; }
   }
   function savePos(key, value) {
-    try { localStorage.setItem(layoutKey(key),JSON.stringify(value)); } catch {}
+    try { prefSet(layoutKey(key),JSON.stringify(value)); } catch {}
   }
   function clearPos(key) {
-    try { localStorage.removeItem(layoutKey(key)); } catch {}
+    try { prefRemove(layoutKey(key)); } catch {}
   }
   const screenKey=(doc,id)=>`screen:${doc.id}:${id}`;
   function moveMapTags() {

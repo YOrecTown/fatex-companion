@@ -523,3 +523,7 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 .fxc-fate-chip-panel [data-chip-handle] {cursor:grab;user-select:none;touch-action:none;}
 .fxc-fate-chip-panel button {font-size:11px;padding:2px 5px;margin-top:4px;}
 .fxc-portrait-panel [data-portrait-resize][hidden] {display:none!important;}
+
+/* Map-pinned DOM windows use viewport geometry, not scene scale. */
+.fxc.fxc-map-fixed {position:fixed!important;box-sizing:border-box!important;transform-origin:0 0!important;scale:none!important;translate:none!important;zoom:1!important;}
+.fxc.fxc-overlay-card.fxc-map-fixed {max-width:none!important;max-height:none!important;flex-shrink:0!important;}
