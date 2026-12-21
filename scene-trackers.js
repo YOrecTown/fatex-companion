@@ -75,7 +75,7 @@ const winW=()=>Math.max(1,window.innerWidth);
 const winH=()=>Math.max(1,window.innerHeight);
 const defaults=index=>normalizeTracker({id:uid(),name:"",max:6,value:0,position:defaultPosition(index)},index);
 let panel=null, overlay=null, editor=null, placement=null, drag=null, busy=false;
-let panelPos=null;
+let panelPos=null, pendingPosition=null;
 const buttons=Object.entries;
 const options=(dictionary,selected)=>buttons(dictionary).map(([v,label])=>
   `<option value="${v}" ${v===selected?"selected":""}>${esc(label)}</option>`).join("");
@@ -147,8 +147,9 @@ function updatePositions() {
   const rows=new Map(read(doc).map(r=>[r.id,r]));
   for (const node of overlay.querySelectorAll(".fxt-card")) {
     if (drag?.node===node) continue;
-    const row=rows.get(node.dataset.id);
+    let row=rows.get(node.dataset.id);
     if (!row) continue;
+    if (pendingPosition?.doc===doc && pendingPosition.id===row.id && pendingPosition.mode===row.mode) row={...row,...pendingPosition.patch};
     const mapped=row.mode==="map" && mapReady() ? mapPoint(canvas.clientCoordinatesFromCanvas(row.map)) : null;
     const p=mapped ?? fromNormalized(node,row.position);
     const fitted=fit(node,p);
@@ -163,40 +164,52 @@ function updatePositions() {
     }
   }
 }
-function controls(row) {
+function controls(row, locked=busy) {
   return `<div class="fxt-actions">
-    ${button("dec","−",row.id,`title="Убавить одно деление" aria-label="Убавить одно деление" ${busy||row.value===0?"disabled":""}`)}
-    ${button("inc","+",row.id,`title="Добавить одно деление" aria-label="Добавить одно деление" ${busy||row.value===row.max?"disabled":""}`)}
-    ${button("edit",'<i class="fa-solid fa-pen" aria-hidden="true"></i>',row.id,'title="Настроить" aria-label="Настроить счётчик"')}
+    ${button("dec","−",row.id,`title="Убавить одно деление" aria-label="Убавить одно деление" ${locked||row.value===0?"disabled":""}`)}
+    ${button("inc","+",row.id,`title="Добавить одно деление" aria-label="Добавить одно деление" ${locked||row.value===row.max?"disabled":""}`)}
+    ${button("edit",'<i class="fa-solid fa-pen" aria-hidden="true"></i>',row.id,'title="Название и деления" aria-label="Изменить счётчик"')}
+    ${button("appearance",'<i class="fa-solid fa-palette" aria-hidden="true"></i>',row.id,'title="Внешний вид и закрепление" aria-label="Внешний вид счётчика"')}
     ${button("point",'<i class="fa-solid fa-location-dot" aria-hidden="true"></i>',row.id,'title="Переместить в точку" aria-label="Переместить в точку"')}
   </div>`;
 }
 function renderOverlay(doc,rows) {
   if (drag?.node?.classList.contains("fxt-card")) return;
-  if (!doc || !rows.some(r=>!r.hidden)) {overlay?.remove();overlay=null;return;}
+  const visible=rows.filter(r=>!r.hidden);
+  if (!doc || !visible.length) {overlay?.remove();overlay=null;return;}
   if (!overlay) {
     overlay=document.createElement("aside");overlay.id="fxt-overlay";
     overlay.setAttribute("aria-label","Общие счётчики сцены");
     document.body.append(overlay);
   }
-  overlay.innerHTML=rows.filter(r=>!r.hidden).map(r=>
-    `<article class="fxt-card" data-id="${r.id}" ${GM()?'data-gm="true"':""}>
-      <header ${GM()?'data-fxt-drag="track"':""}>
+  // Reuse cards on position-only updates: replacing the overlay DOM breaks
+  // pointer capture and briefly returns cards to their initial coordinates.
+  const existing=new Map(Array.from(overlay.children,n=>[n.dataset.id,n]));
+  for (const r of visible) {
+    let node=existing.get(r.id);existing.delete(r.id);
+    if (!node) {node=document.createElement("article");node.className="fxt-card";node.dataset.id=r.id;overlay.append(node);}
+    if(GM()) node.dataset.gm="true";else delete node.dataset.gm;
+    const markup=`<header ${GM()?'data-fxt-drag="track"':""}>
         ${GM()?'<span class="fxt-grip" title="Перетащить">⠿</span>':""}
         <strong>${esc(r.name)}</strong>
         <span class="fxt-offscreen" hidden title="Точка карты сейчас за краем экрана">↗</span>
       </header>
       ${trackMarkup(r)}
       ${r.details?`<div class="fxt-details">${esc(r.details)}</div>`:""}
-      ${GM()?controls(r):""}
-    </article>`).join("");
+      ${GM()?controls(r,false):""}`;
+    if(node._fxtMarkup!==markup) {node.innerHTML=markup;node._fxtMarkup=markup;}
+    const dec=node.querySelector('[data-fxt="dec"]'),inc=node.querySelector('[data-fxt="inc"]');
+    if(dec) dec.disabled=busy||r.value===0;
+    if(inc) inc.disabled=busy||r.value===r.max;
+  }
+  for (const node of existing.values()) node.remove();
   updatePositions();
 }
 function rowMarkup(r) {
   return `<article class="fxt-row">
     <strong>${esc(r.name)}</strong><span> · ${r.value}/${r.max} · ${r.scope==="world"?"Весь мир":"Сцена"} · ${r.mode==="map"?"К карте":"На столе"}${r.hidden?" · Скрыт":""}</span>
     ${GM()?`<div class="fxt-actions">
-      ${button("edit","Изменить",r.id)}${button("dec","−",r.id,busy||r.value===0?"disabled":"")}
+      ${button("edit","Изменить",r.id)}${button("appearance","Оформление",r.id)}${button("dec","−",r.id,busy||r.value===0?"disabled":"")}
       ${button("inc","+",r.id,busy||r.value===r.max?"disabled":"")}
       ${button("point","Выбрать точку",r.id)}${button("hide",r.hidden?"Показать":"Скрыть",r.id)}
       ${button("remove","Удалить",r.id)}
@@ -208,7 +221,7 @@ function renderPanel(doc,rows) {
   const body=panel.querySelector(".fxt-body");
   if (editor) return; // retain typed input on external updates
   body.innerHTML=`<p class="fxt-small">Общие счётчики: для сцены или для всего мира. Изменения мастера видны всем игрокам. Счётчики мира сохраняются при переходе между сценами.</p>
-    ${GM()?button("new","+ Счётчик","",!doc||busy||rows.length>=MAX_ROWS?"disabled":""):""}
+    ${GM()?`<div class="fxt-actions">${button("new","+ На этой сцене","",!doc||busy||rows.length>=MAX_ROWS?"disabled":"")}${button("new-world","+ На всех сценах","",!doc||busy||rows.length>=MAX_ROWS?"disabled":"")}</div>`:""}
     ${!doc?'<p>Сначала откройте сцену.</p>':rows.filter(r=>GM()||!r.hidden).map(rowMarkup).join("")||'<p>Нет счётчиков.</p>'}`;
 }
 function refresh() {
@@ -228,17 +241,14 @@ function togglePanel() {
   if (panelPos) setPanelPosition(panelPos);
   refresh();
 }
-function formMarkup(row,creating) {
+function formMarkup(row,creating,appearanceOnly=false) {
+  const scopeText=row.scope==="world"?"Весь мир · на всех сценах":"Текущая сцена";
   return `<form class="fxt-form">
-    <h3>${creating?"Новый счётчик":"Настройки счётчика"}</h3>
-    <label>Название<input name="name" maxlength="100" required value="${esc(creating?"":row.name)}" placeholder="Например, до прибытия стражи"></label>
-    <div class="fxt-two">
-      <label>Количество делений (1–${MAX_CELLS})<input name="max" type="number" min="1" max="${MAX_CELLS}" step="1" required value="${row.max}"></label>
-      <label>Заполнено сейчас<input name="value" type="number" min="0" max="${row.max}" step="1" required value="${row.value}"></label>
-    </div>
-    <div class="fxt-two">
-      <label>Начало (0)<input name="minLabel" maxlength="50" value="${esc(row.minLabel)}" placeholder="Безопасно"></label>
-      <label>Конец (максимум)<input name="maxLabel" maxlength="50" value="${esc(row.maxLabel)}" placeholder="Опасность"></label>
+    <h3>${appearanceOnly?"Внешний вид: "+esc(row.name):creating?"Новый счётчик":"Изменить счётчик"}</h3>
+    <p class="fxt-small">${scopeText}</p>
+    ${appearanceOnly?`<div class="fxt-two">
+      <label>Подпись при 0 (необязательно)<input name="minLabel" maxlength="50" value="${esc(row.minLabel)}" placeholder="Безопасно"></label>
+      <label>Подпись при максимуме (необязательно)<input name="maxLabel" maxlength="50" value="${esc(row.maxLabel)}" placeholder="Опасность"></label>
     </div>
     <label>Что означает заполнение? (необязательно)<textarea name="details" maxlength="240" rows="2" placeholder="При заполнении шкалы прибывает подкрепление.">${esc(row.details)}</textarea></label>
     <label>Направление заполнения<select name="direction">${options(directions,row.direction)}</select></label>
@@ -248,9 +258,12 @@ function formMarkup(row,creating) {
       <label>Пустое деление<input name="emptyColor" type="color" value="${row.emptyColor}"></label>
     </div>
     <label>Картинка для заполненного деления (необязательно)<span class="fxt-file-row"><input name="image" maxlength="1200" value="${esc(row.image)}" placeholder="Путь к изображению">${button("image","Выбрать")}</span></label>
-    <label>Где действует<select name="scope" ${creating?"":"disabled"}>${options({scene:"Только эта сцена",world:"Весь мир (между сценами)"},row.scope)}</select></label>
-    <label>Закрепление<select name="mode">${options(modes,row.mode)}</select></label>
-    <p class="fxt-small">На столе: одинаковая относительная точка экрана у всех. К точке карты: рядом с выбранным местом, без изменения размера при зуме. Если точка вне экрана, счётчик остаётся у края.</p>
+<label>Закрепление<select name="mode">${options(modes,row.mode)}</select></label>
+    <p class="fxt-small">На столе: одинаковая относительная точка экрана у всех. К точке карты: рядом с выбранным местом, без изменения размера при зуме. Если точка вне экрана, счётчик остаётся у края.</p>`: `<label>Название<input name="name" maxlength="100" required value="${esc(creating?"":row.name)}" placeholder="Например, до прибытия стражи"></label>
+    <div class="fxt-two">
+      <label>Количество делений (1–${MAX_CELLS})<input name="max" type="number" min="1" max="${MAX_CELLS}" step="1" required value="${row.max}"></label>
+      <label>Заполнено сейчас<input name="value" type="number" min="0" max="${row.max}" step="1" required value="${row.value}"></label>
+    </div>`}
     <div class="fxt-preview" aria-label="Предпросмотр"></div>
     <div class="fxt-actions"><button type="submit">Сохранить</button>${button("cancel","Отмена")}</div>
   </form>`;
@@ -258,73 +271,84 @@ function formMarkup(row,creating) {
 function formRow(form) {
   const fields=form.elements;
   const input={...editor.row};
-  for (const name of ["name","max","value","minLabel","maxLabel","details","direction","style","filledColor","emptyColor","image","scope"]) input[name]=fields[name].value;
+  for (const name of ["name","max","value","minLabel","maxLabel","details","direction","style","filledColor","emptyColor","image"]) if(fields[name]) input[name]=fields[name].value;
   return normalizeTracker(input);
 }
 function preview(form) {
-  const max=int(form.elements.max.value,1,MAX_CELLS,6);
-  form.elements.value.max=String(max);
-  const scope=form.elements.scope.value;
-  form.elements.mode.querySelector('option[value="map"]').disabled=scope==="world";
-  if(scope==="world") form.elements.mode.value="screen";
-  if (Number(form.elements.value.value)>max) form.elements.value.value=String(max);
+  const fields=form.elements;
+  if(fields.max && fields.value) {
+    const max=int(fields.max.value,1,MAX_CELLS,6);
+    fields.value.max=String(max);
+    if (Number(fields.value.value)>max) fields.value.value=String(max);
+  }
+  if(fields.mode) {
+    fields.mode.querySelector('option[value="map"]').disabled=editor.row.scope==="world";
+    if(editor.row.scope==="world") fields.mode.value="screen";
+  }
   form.querySelector(".fxt-preview").innerHTML=trackMarkup(formRow(form));
 }
-function openEditor(id=null) {
+function openEditor(id=null,{appearanceOnly=false,scope="scene"}={}) {
   if (!GM() || busy || !getScene()) return;
   const doc=getScene(), rows=read(doc);
-  const row=id?rows.find(r=>r.id===id):defaults(rows.length);
+  const row=id?rows.find(r=>r.id===id):{...defaults(rows.length),scope};
   if (!row || (!id && rows.length>=MAX_ROWS)) return;
   if (!panel) togglePanel();
-  editor={doc,row,creating:!id,valueDirty:false};
+  editor={doc,row,creating:!id,appearanceOnly,valueDirty:false};
   const body=panel.querySelector(".fxt-body");
-  body.innerHTML=formMarkup(row,!id);
+  body.innerHTML=formMarkup(row,!id,appearanceOnly);
   const form=body.querySelector("form");
   const onFieldChange=e=>{
-    if (editor?.doc===doc && e.target===form.elements.value) editor.valueDirty=true;
+    if (editor?.doc===doc && form.elements.value && e.target===form.elements.value) editor.valueDirty=true;
     preview(form);
   };
   form.addEventListener("input",onFieldChange);
   form.addEventListener("change",onFieldChange);
   form.addEventListener("submit",e=>{e.preventDefault();go(()=>saveEditor(form));});
-  preview(form);form.elements.name.focus({preventScroll:true});
+  preview(form);(form.elements.name??form.elements.minLabel)?.focus({preventScroll:true});
 }
 async function saveEditor(form) {
   if (!editor || editor.doc!==getScene() || busy || !GM()) return;
   const current=editor;
-  let row=formRow(form);
-  if (!short(form.elements.name.value,100)) return warn("Укажите название.");
-  const requestedMode=form.elements.mode.value;
-  if (requestedMode==="map" && !mapReady()) return warn("Карта ещё не готова для закрепления.");
-  if (requestedMode==="map" && (current.creating || current.row.mode!=="map")) {
-    // A provisional anchor is replaced during explicit point selection.
-    const pt=mapPoint(canvas.canvasCoordinatesFromClient({x:winW()*0.35,y:winH()*0.25}));
-    if (!pt) return warn("Не удалось определить точку карты.");
-    row={...row,mode:"map",map:pt};
-  } else row={...row,mode:requestedMode};
+  const draft=formRow(form);
+  if (form.elements.name && !short(form.elements.name.value,100)) return warn("Укажите название.");
+  const requestedMode=form.elements.mode?.value??current.row.mode;
+  const changeMode=current.appearanceOnly && requestedMode!==current.row.mode;
+  if (changeMode && requestedMode==="map" && !mapReady()) return warn("Карта ещё не готова для закрепления.");
+  let chosenPoint=false;
   const saved=await mutate(rows=>{
     if (current.creating) {
       if (rows.length>=MAX_ROWS) return null;
-      return [...rows,row];
+      return [...rows,draft];
     }
-    const latest=rows.find(r=>r.id===row.id);
+    const latest=rows.find(r=>r.id===draft.id);
     if (!latest) return null;
-    // A counter may change while this editor is open. Keep the latest live
-    // value (bounded by the new maximum) unless the number was edited here.
-    if (!current.valueDirty) row=setTrackerValue(row,latest.value);
-    row={...row,hidden:latest.hidden};
-    // Do not overwrite position changed by another GM while typing.
-    if (latest.mode===row.mode) row={...row,position:latest.position,map:latest.map};
+    // The basic and appearance editors only modify their own fields,
+    // preserving progress, position and concurrent edits in the other form.
+    const fields=current.appearanceOnly?["minLabel","maxLabel","details","direction","style","filledColor","emptyColor","image"]:["name","max"];
+    let row={...latest};
+    for(const field of fields) row[field]=draft[field];
+    if(!current.appearanceOnly) row=setTrackerValue(row,current.valueDirty?draft.value:latest.value);
+    if(changeMode && requestedMode!==latest.mode) {
+      const card=Array.from(overlay?.children??[]).find(n=>n.dataset.id===row.id);
+      const rect=card?.getBoundingClientRect();
+      const point=rect?{x:rect.left,y:rect.top}:{x:winW()*0.35,y:winH()*0.25};
+      if(requestedMode==="map") {
+        const map=mapReady()?mapPoint(canvas.canvasCoordinatesFromClient(point)):null;
+        if(!map) {warn("Не удалось определить точку карты.");return null;}
+        row={...row,mode:"map",map};chosenPoint=true;
+      } else row={...row,mode:"screen",position:card?toNormalized(card,point):latest.position};
+    }
     return rows.map(r=>r.id===row.id?row:r);
   },current.doc);
   if (saved && editor===current) {
     editor=null;refresh();
-    if (requestedMode==="map" && (current.creating || current.row.mode!=="map")) choosePoint(row.id);
+    if(chosenPoint) choosePoint(draft.id);
   }
 }
 function openImagePicker() {
   if (!editor || !panel) return;
   const field=panel.querySelector('[name="image"]'),current=editor;
+  if(!field) return;
   const Picker=globalThis.foundry?.applications?.apps?.FilePicker?.implementation ??
     globalThis.foundry?.applications?.apps?.FilePicker ?? globalThis.FilePicker;
   if (typeof Picker!=="function") return warn("Вставьте путь к файлу вручную.");
@@ -385,7 +409,8 @@ async function action(control) {
   if (a==="launch" || a==="close") return togglePanel();
   if (!GM()) return;
   if (a==="cancel") {editor=null;refresh();return;}
-  if (a==="new"||a==="edit") return openEditor(a==="edit"?id:null);
+  if (a==="new"||a==="new-world") return openEditor(null,{scope:a==="new-world"?"world":"scene"});
+  if (a==="edit"||a==="appearance") return openEditor(id,{appearanceOnly:a==="appearance"});
   if (a==="image") return openImagePicker();
   if (a==="point") return choosePoint(id);
   if (a==="point-cancel") return cancelPlacement();
@@ -407,15 +432,16 @@ function beginDrag(e) {
   drag={node,handle,doc:getScene(),id:node.dataset.id,pointer:e.pointerId,
     start:{x:e.clientX,y:e.clientY},pos:{x:r.left,y:r.top},moved:false};
   handle.setPointerCapture?.(e.pointerId);
-  e.stopPropagation();
+  e.preventDefault();e.stopPropagation();
 }
 function moveDrag(e) {
   if (!drag || drag.pointer!==e.pointerId) return;
+  e.preventDefault();e.stopPropagation();
   const dx=e.clientX-drag.start.x,dy=e.clientY-drag.start.y;
   if (!drag.moved && Math.hypot(dx,dy)<4) return;
   drag.moved=true;
   drag.last=fit(drag.node,{x:drag.pos.x+dx,y:drag.pos.y+dy});
-  place(drag.node,drag.last);e.preventDefault();e.stopPropagation();
+  place(drag.node,drag.last);
 }
 function endDrag(e,save) {
   if (!drag || drag.pointer!==e.pointerId) return;
@@ -427,15 +453,22 @@ function endDrag(e,save) {
     else if (old.moved) place(panel,old.pos);
     return;
   }
-  if (save && old.moved && old.doc===getScene()) go(()=>mutate(rows=>{
-    const row=rows.find(r=>r.id===old.id);
-    if (!row) return null;
-    const position=toNormalized(old.node,old.last);
-    const map=row.mode==="map" && mapReady()?mapPoint(canvas.canvasCoordinatesFromClient(old.last)):null;
-    if (row.mode==="map" && !map) return null;
-    const next={...row,position,...(map?{map}:{})};
-    return rows.map(r=>r.id===row.id?next:r);
-  },old.doc));
+  if (save && old.moved && old.doc===getScene()) go(async()=>{
+    try {
+      await mutate(rows=>{
+        const row=rows.find(r=>r.id===old.id);
+        if (!row) return null;
+        const position=toNormalized(old.node,old.last);
+        const map=row.mode==="map" && mapReady()?mapPoint(canvas.canvasCoordinatesFromClient(old.last)):null;
+        if (row.mode==="map" && !map) return null;
+        const patch={position,...(map?{map}:{})};
+        // Optimistically keep the final location during the write; otherwise
+        // the pre-save refresh reads the old flag and visibly snaps back.
+        pendingPosition={doc:old.doc,id:row.id,mode:row.mode,patch};
+        return rows.map(r=>r.id===row.id?{...row,...patch}:r);
+      },old.doc);
+    } finally {pendingPosition=null;refresh();}
+  });
   else refresh();
 }
 function installLauncher() {
@@ -466,7 +499,7 @@ export function initTrackers() {
   Hooks.on("canvasPan",updatePositions);
   Hooks.on("canvasTearDown",()=>{
     if (drag?.node!==panel && drag) endDrag({pointerId:drag.pointer},false);
-    cancelPlacement();editor=null;
+    cancelPlacement();editor=null;pendingPosition=null;
     overlay?.remove();overlay=null;renderPanel(null,[]);
   });
   Hooks.on("updateScene",doc=>{if(doc.id===getScene()?.id) refresh();});
