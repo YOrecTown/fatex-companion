@@ -315,32 +315,34 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   }
 
   function cardClientPoint(state,d) {
-    if(state.shared && d.anchor==="map" && globalThis.canvas?.ready && canvas.scene?.id===state.sharedScene){
-      const p=canvas.clientCoordinatesFromCanvas?.({x:d.mx,y:d.my});
-      if(p && Number.isFinite(p.x) && Number.isFinite(p.y))return p;
+    if(state.shared && d.anchor==="map"){
+      const p=globalThis.canvas?.ready && canvas.scene?.id===state.sharedScene
+        ? canvas.clientCoordinatesFromCanvas?.({x:d.mx,y:d.my}) : null;
+      return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? p : null;
     }
     return {x:d.x*innerWidth,y:d.y*innerHeight};
   }
 
-  function cardEdge(state,d,p,x,y){
-    const dx=Math.abs(p.x-x)>1?Math.sign(p.x-x):0,dy=Math.abs(p.y-y)>1?Math.sign(p.y-y):0;
-    state.anchorEdge=state.shared && d.anchor==="map" && (dx||dy)
-      ? ({"-1,-1":"↖","0,-1":"↑","1,-1":"↗","-1,0":"←","1,0":"→","-1,1":"↙","0,1":"↓","1,1":"↘"})[`${dx},${dy}`] : "";
-    const indicator=state.el.querySelector("[data-anchor-edge]");
-    if(indicator){indicator.hidden=!state.anchorEdge;indicator.textContent=state.anchorEdge;}
-  }
+  const mapCard = s => s.shared && (s.preview ?? s.cfg).anchor==="map";
 
   function position(state) {
     const d = state.preview ?? (state.shared ? state.cfg : state.localCfg ?? state.cfg);
-    const sw = innerWidth, sh = innerHeight;
+    const sw = innerWidth, sh = innerHeight, map=mapCard(state);
     const p=cardClientPoint(state,d);
-    const w=state.collapsed ? Math.min(290,Math.max(140,sw-12)) : Math.min(Math.max(MIN_W,d.w),Math.max(200,sw-12));
-    const h=state.collapsed ? (state.el.querySelector(".fxc-head")?.offsetHeight||50) : Math.min(Math.max(MIN_H,d.h),Math.max(180,sh-12));
-    const x=clamp(p.x,0,Math.max(0,sw-w)), y=clamp(p.y,0,Math.max(0,sh-h));
+    // Map anchors are absolute scene points. Never snap to the viewport edge
+    // or resize to fit it; the browser naturally clips any off-screen portion.
+    state.mapPointUnavailable=map && !p;
+    state.el.style.visibility=state.mapPointUnavailable?"hidden":"";
+    if(!p){placePortrait(state);placeChips(state);return;}
+    const w=map ? (state.collapsed?290:Math.max(MIN_W,d.w))
+      : state.collapsed ? Math.min(290,Math.max(140,sw-12)) : Math.min(Math.max(MIN_W,d.w),Math.max(200,sw-12));
+    const h=map ? Math.max(MIN_H,d.h)
+      : Math.min(Math.max(MIN_H,d.h),Math.max(180,sh-12));
+    const x=map?p.x:clamp(p.x,0,Math.max(0,sw-w));
+    const y=map?p.y:clamp(p.y,0,Math.max(0,sh-(state.collapsed?(state.el.querySelector(".fxc-head")?.offsetHeight||50):h)));
     Object.assign(state.el.style,{
       left:x+"px",top:y+"px",width:w+"px",height:state.collapsed?"auto":h+"px",transform:"none"
     });
-    cardEdge(state,d,p,x,y);
     placePortrait(state);placeChips(state);
   }
 
@@ -441,7 +443,6 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       <strong title="${name}">${name}</strong>
       <button type="button" class="fxc-close-card" data-action="close-personal" title="Закрыть карточку только у себя" aria-label="Закрыть карточку">${state.collapsed?"×":"× Закрыть"}</button>
       ${pin}${anchor}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
-      ${map? `<span data-anchor-edge ${state.anchorEdge?"":"hidden"} title="Точка закрепления за краем экрана">${state.anchorEdge??""}</span>` : ""}
       ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
       ${state.collapsed ? "" : sheet}
       ${!state.collapsed && portraitOut && (!state.shared || gm) ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
@@ -837,19 +838,20 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     node.hidden=!s.portraitSrc || (!preview && (p.mode==="card" || (s.collapsed && !floating && !s.shared) || s.portraitZoom));
     if (node.hidden) {placeChips(s);return;}
     const dock=preview ? (!floating && drag.dock) : (floating ? null : p);
-    const gap=8, vw=innerWidth, vh=innerHeight;
-    let width=Math.min(p.size, Math.max(100,vw-16));
+    const gap=8, vw=innerWidth, vh=innerHeight, strict=!!dock&&mapCard(s);
+    node.style.visibility=strict&&s.mapPointUnavailable?"hidden":"";
+    let width=strict?p.size:Math.min(p.size, Math.max(100,vw-16));
     let x,y;
     if (dock) {
       const room={left:r.left,right:vw-r.right,top:r.top,bottom:vh-r.bottom}[dock.side]-gap*2;
-      if (dock.side==="left" || dock.side==="right") width=Math.min(width,Math.max(108,room));
+      if (!strict && (dock.side==="left" || dock.side==="right")) width=Math.min(width,Math.max(108,room));
       node.style.width=width+"px";
       const image=node.querySelector("img");
       image.style.maxHeight="";
       const height=node.offsetHeight;
       x=dock.side==="left" ? r.left-width-gap : dock.side==="right" ? r.right+gap : r.left+dock.offset-32;
       y=dock.side==="top" ? r.top-height-gap : dock.side==="bottom" ? r.bottom+gap : r.top+dock.offset-26;
-      if (dock.side==="top" || dock.side==="bottom") {
+      if (!strict && (dock.side==="top" || dock.side==="bottom")) {
         image.style.maxHeight=Math.max(36,room-(height-image.offsetHeight))+"px";
         if (dock.side==="top") y=r.top-node.offsetHeight-gap;
       }
@@ -865,8 +867,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       }
       ({x,y}=q);
     }
-    node.style.left=clamp(x,4,Math.max(4,vw-width-4))+"px";
-    node.style.top=clamp(y,4,Math.max(4,vh-node.offsetHeight-4))+"px";
+    node.style.left=(strict?x:clamp(x,4,Math.max(4,vw-width-4)))+"px";
+    node.style.top=(strict?y:clamp(y,4,Math.max(4,vh-node.offsetHeight-4)))+"px";
     if (!floating) node.style.zIndex=s.el.style.zIndex || "105";
     placeChips(s);
   }
@@ -1079,7 +1081,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       else {
         const confirm=await foundry.applications.api.DialogV2.confirm({
           window:{title:"Закрепить карточку для всех?"},
-          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится относительно карты и сохранит размер при приближении. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
+          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится в точке карты и сохранит размер при приближении. Если точка уйдёт за экран, карточка уйдёт вместе с ней. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
           rejectClose:false
         });
         if(!confirm || activeScene()?.id!==scene.id || cards.get(s.key)!==s)return;
@@ -1163,8 +1165,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   function placeChips(s){
     const node=s.chipsNode;if(!node||node.hidden)return;
     const c=s.chipsDrag?.preview??s.chips,r=s.el.getBoundingClientRect();
-    const vw=innerWidth,vh=innerHeight,gap=8;
-    node.style.maxWidth=Math.max(100,Math.min(290,vw-8))+"px";
+    const vw=innerWidth,vh=innerHeight,gap=8, strict=mapCard(s);
+    node.style.visibility=strict&&s.mapPointUnavailable?"hidden":"";
+    node.style.maxWidth=(strict?290:Math.max(100,Math.min(290,vw-8)))+"px";
     const w=node.offsetWidth,h=node.offsetHeight;
     // Keep the requested side if it fits. On smaller displays, use a side
     // with room rather than laying the chips over the card's contents.
@@ -1173,12 +1176,12 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const room=side=>{const a=anchorFor(side);return {left:a.left,right:vw-a.right,top:a.top,bottom:vh-a.bottom}[side]-gap-4;};
     const required=side=>side==="left"||side==="right"?w:h;
     const candidates=[c.side,...portraitSides.filter(side=>side!==c.side)];
-    const side=s.chipsDrag?c.side:candidates.find(side=>room(side)>=required(side))??c.side;
+    const side=strict||s.chipsDrag?c.side:candidates.find(side=>room(side)>=required(side))??c.side;
     const anchor=anchorFor(side);
     const x=side==="left"?anchor.left-w-gap:side==="right"?anchor.right+gap:r.left+(r.width-w)*c.offset;
     const y=side==="top"?anchor.top-h-gap:side==="bottom"?anchor.bottom+gap:r.top+(r.height-h)*c.offset;
-    node.style.left=clamp(x,4,Math.max(4,vw-w-4))+"px";
-    node.style.top=clamp(y,4,Math.max(4,vh-h-4))+"px";
+    node.style.left=(strict?x:clamp(x,4,Math.max(4,vw-w-4)))+"px";
+    node.style.top=(strict?y:clamp(y,4,Math.max(4,vh-h-4)))+"px";
     node.style.zIndex=s.el.style.zIndex||"105";
   }
   function bindChips(s){
@@ -1356,9 +1359,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       drag.started=true;e.preventDefault();
       const s=drag.origin;
       if(drag.mode==="move"){
-        const x=clamp(drag.bounds.left+dx,0,Math.max(0,innerWidth-drag.bounds.width));
-        const y=clamp(drag.bounds.top+dy,0,Math.max(0,innerHeight-drag.bounds.height));
-        const p=state.shared&&s.anchor==="map"?cardMapPoint(x,y):{};
+        const map=state.shared&&s.anchor==="map";
+        const x=map?drag.bounds.left+dx:clamp(drag.bounds.left+dx,0,Math.max(0,innerWidth-drag.bounds.width));
+        const y=map?drag.bounds.top+dy:clamp(drag.bounds.top+dy,0,Math.max(0,innerHeight-drag.bounds.height));
+        const p=map?cardMapPoint(x,y):{};
         if(p===null)return;
         state.preview={...s,x:x/Math.max(1,innerWidth),y:y/Math.max(1,innerHeight),...p};
       }else state.preview={...s,w:clamp(s.w+dx,MIN_W,Math.max(MIN_W,innerWidth-12)),h:clamp(s.h+dy,MIN_H,Math.max(MIN_H,innerHeight-12))};
