@@ -294,7 +294,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         w: Math.max(MIN_W, Number(data.w) || 450),
         h: Math.max(MIN_H, Number(data.h) || 560),
         anchor: map ? "map" : "screen",
-        ...(map ? {mx:data.mx,my:data.my} : {})
+        ...(map ? {mx:data.mx,my:data.my,...(Number.isFinite(data.mapScale)&&data.mapScale>0?{mapScale:data.mapScale}:{})} : {})
       };
     }
 
@@ -325,16 +325,26 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
 
   const mapCard = s => s.shared && (s.preview ?? s.cfg).anchor==="map";
+  function mapZoom(){
+    const z=globalThis.canvas?.stage?.scale?.x;
+    if(Number.isFinite(z)&&z>0)return z;
+    const a=globalThis.canvas?.clientCoordinatesFromCanvas?.({x:0,y:0});
+    const b=globalThis.canvas?.clientCoordinatesFromCanvas?.({x:100,y:0});
+    const diff=Math.hypot((b?.x??0)-(a?.x??0),(b?.y??0)-(a?.y??0))/100;
+    return Number.isFinite(diff)&&diff>0?diff:1;
+  }
+  // The card's stored dimensions are its size at the reference zoom. This
+  // gives it a constant footprint in map coordinates, just like a map tile.
+  const mapRatio=s=>mapCard(s)?mapZoom()/((s.preview??s.cfg).mapScale||s.referenceZoom||1):1;
 
-  // These are DOM overlays, not canvas objects. Enforce their actual viewport
-  // dimensions even if another UI stylesheet scales an ancestor or the card.
-  // Read back the CSS geometry and compensate without changing saved map data.
+  // Scale the complete DOM window (fonts, borders and contents), while
+  // compensating for unrelated CSS transforms on its ancestors.
   function restoreOverlayGeometry(node){
     if(!node.classList.contains("fxc-map-fixed"))return;
     node.classList.remove("fxc-map-fixed");
     node.style.removeProperty("transform");
   }
-  function mapOverlayGeometry(node,x,y){
+  function mapOverlayGeometry(node,x,y,ratio=1){
     node.classList.add("fxc-map-fixed");
     node.style.left=x+"px";node.style.top=y+"px";
     node.style.setProperty("transform","none","important");
@@ -346,8 +356,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     const dx=x-r.left,dy=y-r.top;
     if(Math.abs(dx)>0.1)node.style.left=(x+dx/sx)+"px";
     if(Math.abs(dy)>0.1)node.style.top=(y+dy/sy)+"px";
-    if(Math.abs(sx-1)>0.003||Math.abs(sy-1)>0.003)
-      node.style.setProperty("transform","scale("+(1/sx)+","+(1/sy)+")","important");
+    if(Math.abs(sx-ratio)>0.003||Math.abs(sy-ratio)>0.003)
+      node.style.setProperty("transform","scale("+(ratio/sx)+","+(ratio/sy)+")","important");
   }
 
   function position(state) {
@@ -369,7 +379,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     Object.assign(state.el.style,{
       left:x+"px",top:y+"px",width:w+"px",height:state.collapsed?"auto":h+"px"
     });
-    if(map)mapOverlayGeometry(state.el,x,y);
+    if(map)mapOverlayGeometry(state.el,x,y,mapRatio(state));
     else state.el.style.transform="none";
     placePortrait(state);placeChips(state);
   }
@@ -866,7 +876,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     node.hidden=!s.portraitSrc || (!preview && (p.mode==="card" || (s.collapsed && !floating && !s.shared) || s.portraitZoom));
     if (node.hidden) {placeChips(s);return;}
     const dock=preview ? (!floating && drag.dock) : (floating ? null : p);
-    const gap=8, vw=innerWidth, vh=innerHeight, strict=!!dock&&mapCard(s);
+    const strict=!!dock&&mapCard(s), ratio=strict?mapRatio(s):1;
+    const gap=8*ratio, vw=innerWidth, vh=innerHeight;
     node.style.visibility=strict&&s.mapPointUnavailable?"hidden":"";
     let width=strict?p.size:Math.min(p.size, Math.max(100,vw-16));
     let x,y;
@@ -877,8 +888,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       const image=node.querySelector("img");
       image.style.maxHeight="";
       const height=node.offsetHeight;
-      x=dock.side==="left" ? r.left-width-gap : dock.side==="right" ? r.right+gap : r.left+dock.offset-32;
-      y=dock.side==="top" ? r.top-height-gap : dock.side==="bottom" ? r.bottom+gap : r.top+dock.offset-26;
+      x=dock.side==="left" ? r.left-width*ratio-gap : dock.side==="right" ? r.right+gap : r.left+(dock.offset-32)*ratio;
+      y=dock.side==="top" ? r.top-height*ratio-gap : dock.side==="bottom" ? r.bottom+gap : r.top+(dock.offset-26)*ratio;
       if (!strict && (dock.side==="top" || dock.side==="bottom")) {
         image.style.maxHeight=Math.max(36,room-(height-image.offsetHeight))+"px";
         if (dock.side==="top") y=r.top-node.offsetHeight-gap;
@@ -895,7 +906,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       }
       ({x,y}=q);
     }
-    if(strict)mapOverlayGeometry(node,x,y);
+    if(strict)mapOverlayGeometry(node,x,y,ratio);
     else {restoreOverlayGeometry(node);node.style.left=clamp(x,4,Math.max(4,vw-width-4))+"px";node.style.top=clamp(y,4,Math.max(4,vh-node.offsetHeight-4))+"px";}
     if (!floating) node.style.zIndex=s.el.style.zIndex || "105";
     placeChips(s);
@@ -968,7 +979,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     grip.addEventListener("pointerdown",e=>{
       if(!movable() || e.button!==0 || !e.isPrimary || s.portraitDrag || resize) return;
       const r=node.getBoundingClientRect();
-      resize={id:e.pointerId,x:e.clientX,y:e.clientY,size:r.width,stored:s.portrait.size,
+      const scale=mapCard(s)&&s.portrait.mode==="dock"?mapRatio(s):1;
+      resize={id:e.pointerId,x:e.clientX,y:e.clientY,size:r.width/scale,scale,stored:s.portrait.size,
         sx:grip.dataset.corner==="bl"?-1:1, sy:grip.dataset.corner==="tr"?-1:1,
         ratio:Math.max(0.5,r.height/Math.max(1,r.width))};
       grip.setPointerCapture(e.pointerId);
@@ -976,8 +988,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     });
     const resizeMove=e=>{
       if(resize?.id!==e.pointerId) return;
-      const dx=(e.clientX-resize.x)*resize.sx;
-      const dy=(e.clientY-resize.y)*resize.sy/resize.ratio;
+      const dx=(e.clientX-resize.x)*resize.sx/resize.scale;
+      const dy=(e.clientY-resize.y)*resize.sy/resize.ratio/resize.scale;
       if (Math.max(Math.abs(dx),Math.abs(dy))<2 && s.portrait.size===resize.stored) return;
       applyResize(resize.size+(Math.abs(dx)>=Math.abs(dy)?dx:dy));
     };
@@ -1019,6 +1031,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         d.started=true;
         const bounds=s.el.getBoundingClientRect();
         d.dock=portraitDock(bounds,d.x,d.y);
+        if(d.dock&&mapCard(s))d.dock.offset/=mapRatio(s);
         d.inside=d.x>bounds.left+18 && d.x<bounds.right-18 && d.y>bounds.top+18 && d.y<bounds.bottom-18;
         if(d.fromCard) s.el.classList.toggle("fxc-portrait-leaving",!!d.dock);
         node.querySelector("img").style.maxHeight="";
@@ -1047,8 +1060,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     }
   }
 
-  // Shared overlays are scene-local, with screen or map-point anchors and
-  // fixed pixel size. Token cards still use their own token document flags.
+  // Shared overlays can follow the map position and scale or stay on screen.
   const sideLabels={left:"Слева",right:"Справа",top:"Сверху",bottom:"Снизу"};
   const chipsDefault={image:"",external:false,side:"bottom",offset:0.5};
   const chipsKey=k=>localKey(k).replace(":collapsed:",":fate-chips:");
@@ -1071,7 +1083,25 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     s.shared=!!record; s.sharedScene=s.shared?activeScene()?.id:null;
     if(record){
       if(s.sharedWrite || s.cardDrag || s.portraitDrag || s.chipsDrag) return;
-      s.cfg=normalize(record);s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=record.chips?normChips(record.chips):(game.user.isGM?chipsLoad(s.key):{...chipsDefault});
+      s.cfg=normalize(record);
+      if(s.cfg.anchor==="map"&&!s.cfg.mapScale){
+        s.referenceZoom=s.referenceZoom||mapZoom();
+        s.cfg.mapScale=s.referenceZoom;
+        if(game.user.isGM&&!s.mapMigrationPending){
+          s.mapMigrationPending=true;
+          // Migrate only the missing scale. No position, size, image, portrait
+          // or game fields are overwritten. Wait until the card is mounted.
+          queueMicrotask(async()=>{
+            try{
+              const rec=sharedRecord(sceneToken(s.key));
+              if(cards.get(s.key)===s&&rec?.anchor==="map"&&!rec.mapScale)
+                await writeShared(s,{mapScale:s.referenceZoom});
+            }finally{s.mapMigrationPending=false;}
+          });
+        }
+      }else if(s.cfg.anchor==="map")s.referenceZoom=s.cfg.mapScale;
+      else s.referenceZoom=null;
+      s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=record.chips?normChips(record.chips):(game.user.isGM?chipsLoad(s.key):{...chipsDefault});
     }else if(was){
       s.portrait=portraitLoad(s.key); s.chips=chipsLoad(s.key);
       s.cfg=t.cardKey?normalize():normalize(config(t));s.localCfg=readPersonalLayout(s.key);
@@ -1119,14 +1149,14 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       else {
         const confirm=await foundry.applications.api.DialogV2.confirm({
           window:{title:"Закрепить карточку для всех?"},
-          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится в точке карты и сохранит размер при приближении. Если точка уйдёт за экран, карточка уйдёт вместе с ней. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
+          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится в точке карты, будет увеличиваться и уменьшаться вместе с картой. Если точка уйдёт за экран, карточка уйдёт вместе с ней. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
           rejectClose:false
         });
         if(!confirm || activeScene()?.id!==scene.id || cards.get(s.key)!==s)return;
         const latest=sceneToken(s.key);if(!latest)return;
         const bounds=s.el.getBoundingClientRect();
         const pt=cardMapPoint(bounds.left,bounds.top);
-        const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight),...(pt??{anchor:"screen"})});
+        const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight),...(pt?{...pt,mapScale:mapZoom()}:{anchor:"screen"})});
         if(!pt)ui.notifications.warn("Карта недоступна: карточка временно закреплена к экрану.");
         await setSharedRecord(scene,latest,{...cfg,pinned:true,portrait:sharedPortrait(s.portrait),chips:normChips(s.chips)});
       }
@@ -1136,7 +1166,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   async function toggleCardAnchor(s){
     if(!game.user.isGM || !s.shared || s.sharedWrite || s.cardDrag || s.busy)return;
     const r=s.el.getBoundingClientRect(),toMap=s.cfg.anchor!=="map";
-    const point=toMap?cardMapPoint(r.left,r.top):{anchor:"screen"};
+    const p=toMap?cardMapPoint(r.left,r.top):null;
+    const point=toMap?(p?{...p,mapScale:mapZoom()}:null):{anchor:"screen"};
     if(!point){ui.notifications.warn("Не удалось определить точку карты.");return;}
     s.cfg=normalize({...s.cfg,x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight),...point});
     position(s);
@@ -1212,10 +1243,10 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   function placeChips(s){
     const node=s.chipsNode;if(!node||node.hidden)return;
     const c=s.chipsDrag?.preview??s.chips,r=s.el.getBoundingClientRect();
-    const vw=innerWidth,vh=innerHeight,gap=8, strict=mapCard(s);
+    const vw=innerWidth,vh=innerHeight,strict=mapCard(s),ratio=strict?mapRatio(s):1,gap=8*ratio;
     node.style.visibility=strict&&s.mapPointUnavailable?"hidden":"";
     node.style.maxWidth=(strict?290:Math.max(100,Math.min(290,vw-8)))+"px";
-    const w=node.offsetWidth,h=node.offsetHeight;
+    const w=node.offsetWidth*ratio,h=node.offsetHeight*ratio;
     // Keep the requested side if it fits. On smaller displays, use a side
     // with room rather than laying the chips over the card's contents.
     const anchorFor=side=>s.portraitNode && !s.portraitNode.hidden && s.portrait.mode==="dock" && s.portrait.side===side
@@ -1227,7 +1258,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     const anchor=anchorFor(side);
     const x=side==="left"?anchor.left-w-gap:side==="right"?anchor.right+gap:r.left+(r.width-w)*c.offset;
     const y=side==="top"?anchor.top-h-gap:side==="bottom"?anchor.bottom+gap:r.top+(r.height-h)*c.offset;
-    if(strict)mapOverlayGeometry(node,x,y);
+    if(strict)mapOverlayGeometry(node,x,y,ratio);
     else {restoreOverlayGeometry(node);node.style.left=clamp(x,4,Math.max(4,vw-w-4))+"px";node.style.top=clamp(y,4,Math.max(4,vh-h-4))+"px";}
     node.style.zIndex=s.el.style.zIndex||"105";
   }
@@ -1389,7 +1420,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         mode,
         id: e.pointerId,
         origin: { ...(state.shared ? state.cfg : state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
-        bounds:{left:bounds.left,top:bounds.top,width:bounds.width,height:bounds.height},
+        bounds:{left:bounds.left,top:bounds.top,width:bounds.width,height:bounds.height},scale:mapRatio(state),
         started: false,
         sx: e.clientX,
         sy: e.clientY
@@ -1412,7 +1443,10 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         const p=map?cardMapPoint(x,y):{};
         if(p===null)return;
         state.preview={...s,x:x/Math.max(1,innerWidth),y:y/Math.max(1,innerHeight),...p};
-      }else state.preview={...s,w:clamp(s.w+dx,MIN_W,Math.max(MIN_W,innerWidth-12)),h:clamp(s.h+dy,MIN_H,Math.max(MIN_H,innerHeight-12))};
+      }else {
+        const scale=drag.scale;
+        state.preview={...s,w:clamp(s.w+dx/scale,MIN_W,Math.max(MIN_W,s.w,innerWidth/scale-12)),h:clamp(s.h+dy/scale,MIN_H,Math.max(MIN_H,s.h,innerHeight/scale-12))};
+      }
       position(state);
     };
     el.addEventListener("pointermove",moveCard);
