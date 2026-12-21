@@ -2407,7 +2407,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const valid=cleanFontId(id,custom);
     return valid.startsWith("family:")?valid.slice(7):fontLibrary.find(([key])=>key===valid)?.[2]||"Arial";
   };
-  const fontLabel=id=>id==="default"?"По умолчанию":fontFamily(id);
+  const fontLabel=id=>id==="default"?"По умолчанию":storedFontRows().find(r=>moduleFontFamily(r.id)===fontFamily(id))?.name??fontFamily(id);
   let personalFonts = {...defaultFonts};
   let fontPanel = null, unbindFontPosition = null, localFontFamilies = null;
 
@@ -2462,6 +2462,9 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }
     for(const family of foundryFontFamilies()) add(family,"Foundry");
     for(const family of localFontFamilies??[]) add(family,"на компьютере");
+    for(const row of storedFontRows()){
+      const family=moduleFontFamily(row.id);unique.set(family.toLocaleLowerCase(),{id:"family:"+family,label:row.name,source:"FateX · сервер"});
+    }
     for(const id of [draft.body,draft.heading]) if(id!=="default") {
       const family=fontFamily(id),old=unique.get(family.toLocaleLowerCase());
       if(old)old.id=id;else add(family,"выбран ранее",id);
@@ -2469,11 +2472,237 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     return [{id:"default",label:"По умолчанию",source:"Arial"},...[...unique.values()].sort((a,b)=>a.label.localeCompare(b.label,"ru",{sensitivity:"base"}))];
   }
 
+
+  // Font files belong to Foundry's protected module storage, not the replaceable package files.
+  const FONT_STORE="modules/"+NS+"/storage/fonts", FONT_SETTING="fontFiles";
+  const FONT_EXT=/\.(ttf|otf|woff2?)$/i, FONT_ACCEPT=".ttf,.otf,.woff,.woff2";
+  const MAX_FONT_SIZE=12*1024*1024, MAX_FONT_BATCH=100, MAX_FONT_TOTAL=128*1024*1024, MAX_STORED_FONTS=300;
+  let storedFontUI=null, fontJob=false;
+  const storedFontFaces=new Map();
+  const moduleFontFamily=id=>"FateX "+id;
+  function canonicalFontPath(value){
+    try{
+      const decoded=decodeURIComponent(String(value??""));
+      if(!decoded.startsWith(FONT_STORE+"/"))return "";
+      const name=decoded.slice(FONT_STORE.length+1);
+      if(!name||name.includes("/")||/[\\\u0000-\u001f\u007f?#]/.test(name)||!FONT_EXT.test(name))return "";
+      return FONT_STORE+"/"+encodeURIComponent(name);
+    }catch{return "";}
+  }
+  const fontBaseName=path=>{try{return decodeURIComponent(String(path).split("/").pop()??"");}catch{return "";}};
+  function fontLabelFromFile(name){
+    return cleanFontName(String(name).replace(/^fxc-[a-z0-9]+--/i,"").replace(FONT_EXT,"").replace(/[_-]+/g," ").trim().slice(0,140))||"Шрифт";
+  }
+  function storedFontRows(){
+    try{
+      const raw=game.settings.get(NS,FONT_SETTING)?.fonts;
+      const seen=new Set(),paths=new Set();
+      return (Array.isArray(raw)?raw:[]).slice(0,MAX_STORED_FONTS).flatMap(r=>{
+        const path=canonicalFontPath(r.path),id=String(r.id??"");
+        if(!path||!/^f[a-z0-9]{6,70}$/.test(id)||seen.has(id)||paths.has(path))return [];
+        seen.add(id);paths.add(path);
+        return [{id,path,name:cleanFontName(r.name)||fontLabelFromFile(fontBaseName(path)),hash:/^[a-f0-9]{64}$/.test(r.hash??"")?r.hash:""}];
+      });
+    }catch{return [];}
+  }
+  function syncStoredFonts(){
+    const rows=storedFontRows(),live=new Map(rows.map(r=>[r.id,r]));
+    for(const [id,rec] of storedFontFaces)if(!live.has(id)||live.get(id).path!==rec.path){
+      document.fonts?.delete?.(rec.face);storedFontFaces.delete(id);
+    }
+    for(const row of rows)if(!storedFontFaces.has(row.id)){
+      try{
+        const route=globalThis.foundry?.utils?.getRoute?.(row.path)??row.path;
+        const url=new URL(route,document.baseURI).href;
+        const face=new FontFace(moduleFontFamily(row.id),"url("+JSON.stringify(url)+")");
+        document.fonts.add(face);
+        face.loaded.catch(()=>{});
+        storedFontFaces.set(row.id,{path:row.path,face});
+      }catch(err){console.warn("FateX Font:",row.name,err);}
+    }
+    storedFontUI?.();
+  }
+  const pickerClass=()=>globalThis.foundry?.applications?.apps?.FilePicker?.implementation??
+    globalThis.foundry?.applications?.apps?.FilePicker??globalThis.FilePicker;
+  function smallHash(text){
+    let h=2166136261;
+    for(const ch of text){h^=ch.charCodeAt(0);h=Math.imul(h,16777619)}
+    return (h>>>0).toString(16).padStart(8,"0");
+  }
+  const randomFontId=()=> "f"+Array.from(globalThis.crypto.getRandomValues(new Uint8Array(12)),n=>n.toString(16).padStart(2,"0")).join("");
+  async function fontDigest(buffer){
+    try{if(globalThis.crypto?.subtle)return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",buffer)),n=>n.toString(16).padStart(2,"0")).join("");}catch{}
+    return "";
+  }
+  // Prefer the full internal font name for TTF/OTF. WOFF files retain the filename as an intelligible fallback.
+  function readFontName(buffer,fallback){
+    try{
+      const dv=new DataView(buffer);
+      if(dv.byteLength<12)return fallback;
+      const sig=dv.getUint32(0);
+      if(![0x00010000,0x4f54544f,0x74727565,0x74797031].includes(sig))return fallback;
+      const tables=Math.min(dv.getUint16(4),256);
+      let offset=-1,len=0;
+      for(let i=0;i<tables;i++){const pos=12+i*16;if(pos+16>dv.byteLength)break;
+        if(dv.getUint32(pos)===0x6e616d65){offset=dv.getUint32(pos+8);len=dv.getUint32(pos+12);break;}}
+      if(offset<0||len<6||offset+len>dv.byteLength)return fallback;
+      const count=Math.min(dv.getUint16(offset+2),1024),storage=dv.getUint16(offset+4);
+      let best="",rank=-1;
+      for(let i=0;i<count;i++){
+        const p=offset+6+i*12;if(p+12>offset+len)break;
+        const platform=dv.getUint16(p),lang=dv.getUint16(p+4),kind=dv.getUint16(p+6),size=dv.getUint16(p+8),start=offset+storage+dv.getUint16(p+10);
+        if(![4,6,1].includes(kind)||size<2||size>300||start<offset||start+size>offset+len||![0,3].includes(platform)||size%2)continue;
+        let v="";for(let j=0;j<size;j+=2)v+=String.fromCharCode(dv.getUint16(start+j));
+        v=cleanFontName(v.trim());const score=(kind===4?30:kind===1?10:5)+(lang===0x409||lang===0x419?3:0);
+        if(v&&score>rank){rank=score;best=v;}
+      }
+      return best||fallback;
+    }catch{return fallback;}
+  }
+  async function ensureFontFolder(){
+    const Picker=pickerClass();
+    if(typeof Picker?.uploadPersistent!=="function")throw Error("Этот хостинг не поддерживает загрузку в защищённую папку модуля.");
+    const has=async dir=>{
+      try{const r=await Picker.browse("data",dir);
+        return Array.isArray(r?.files)&&(!r.target||decodeURIComponent(r.target).replace(/\/$/,"")===dir);
+      }catch{return false;}
+    };
+    for(const dir of [FONT_STORE.slice(0,-6),FONT_STORE]){
+      if(await has(dir))continue;
+      try{await Picker.createDirectory("data",dir);}catch(e){if(!await has(dir))throw Error("Не удалось создать папку шрифтов: "+(e.message||e));}
+      if(!await has(dir))throw Error("Сервер не предоставил доступ к папке "+dir+".");
+    }
+    return Picker;
+  }
+  async function mergeStoredFonts(newRows){
+    if(!game.user.isGM)throw Error("Загружать шрифты мира может только мастер.");
+    if(!newRows.length)return;
+    const merged=storedFontRows();
+    for(const r of newRows)if(!merged.some(x=>x.path===r.path||x.id===r.id)){
+      if(merged.length>=MAX_STORED_FONTS)throw Error("Библиотека заполнена (300 шрифтов).");
+      merged.push(r);
+    }
+    await game.settings.set(NS,FONT_SETTING,{fonts:merged});
+    syncStoredFonts();
+  }
+  async function scanStoredFontFolder(quiet=false,owned=false){
+    if(!game.user.isGM||(fontJob&&!owned))return 0;
+    const Picker=pickerClass();
+    if(!owned)fontJob=true;
+    try{
+      const result=await Picker.browse("data",FONT_STORE,{extensions:FONT_ACCEPT.split(",").map(x=>x.slice(1))});
+      if(!result||!Array.isArray(result.files)||(result.target&&decodeURIComponent(result.target).replace(/\/$/,"")!==FONT_STORE))
+        throw Error("Папка ещё не создана.");
+      const old=storedFontRows(),added=[];
+      for(const pathValue of result.files){
+        const path=canonicalFontPath(pathValue);
+        if(!path||[...old,...added].some(r=>r.path===path))continue;
+        const original=fontBaseName(path),match=original.match(/^fxc-(f[a-z0-9]{6,70})--/);
+        let id=match?.[1]??"f"+smallHash(path);
+        if([...old,...added].some(r=>r.id===id))id=randomFontId();
+        if(old.length+added.length>=MAX_STORED_FONTS)break;
+        added.push({id,path,name:fontLabelFromFile(original),hash:""});
+      }
+      await mergeStoredFonts(added);return added.length;
+    }catch(e){if(!quiet)throw Error("Не удалось прочитать папку. Она создаётся при первой загрузке; проверьте доступ сервера.");return 0;}
+    finally{if(!owned){fontJob=false;storedFontUI?.();}}
+  }
+  async function importModuleFonts(files,progress=()=>{}){
+    if(!game.user.isGM)throw Error("Загружать шрифты мира может только мастер.");
+    const all=Array.from(files),selected=all.filter(f=>FONT_EXT.test(f.name));
+    const stats={added:0,skipped:all.length-selected.length,failed:[]};
+    if(!selected.length)throw Error("Нет файлов поддерживаемых форматов: TTF, OTF, WOFF, WOFF2.");
+    if(selected.length>MAX_FONT_BATCH||selected.reduce((sum,f)=>sum+f.size,0)>MAX_FONT_TOTAL)
+      throw Error("За один раз выберите не более 100 файлов общей величиной до 128 МБ.");
+    const Picker=await ensureFontFolder(),known=storedFontRows();
+    for(const [index,file] of selected.entries()){
+      progress("Проверяю "+(index+1)+"/"+selected.length+": "+file.name);
+      try{
+        if(file.size<4||file.size>MAX_FONT_SIZE)throw Error("Размер должен быть не более 12 МБ.");
+        if(known.length>=MAX_STORED_FONTS)throw Error("Библиотека заполнена (300 шрифтов).");
+        const buffer=await file.arrayBuffer(),sig=new DataView(buffer).getUint32(0);
+        if(![0x00010000,0x4f54544f,0x74727565,0x74797031,0x774f4646,0x774f4632].includes(sig))throw Error("Файл не похож на шрифт.");
+        const hash=await fontDigest(buffer);
+        if(hash&&known.some(r=>r.hash===hash)){stats.skipped++;continue;}
+        // Browser validates the font before it is uploaded; no file content is executed.
+        const probe=new FontFace("FateX-validation",buffer);await probe.load();
+        const id=randomFontId(),ext=file.name.match(FONT_EXT)[0].toLowerCase();
+        const slug=file.name.replace(FONT_EXT,"").normalize("NFKC").replace(/[^\p{L}\p{N}._-]+/gu,"-").slice(0,80)||"font";
+        const upload=new File([buffer],"fxc-"+id+"--"+slug+ext,{type:file.type||"application/octet-stream"});
+        const result=await Picker.uploadPersistent(NS,"fonts",upload,{}, {notify:false});
+        const path=canonicalFontPath(result?.path);
+        if(!path)throw Error("Сервер не подтвердил загрузку.");
+        const row={id,path,name:readFontName(buffer,fontLabelFromFile(file.name)),hash};
+        await mergeStoredFonts([row]);known.push(row);stats.added++;
+      }catch(e){stats.failed.push(file.name+": "+(e.message||e));}
+    }
+    return stats;
+  }
+  async function downloadFontFile(value){
+    const url=new URL(value.trim());
+    if(url.protocol!=="https:"||url.username||url.password||!FONT_EXT.test(url.pathname))throw Error("Нужна прямая HTTPS-ссылка на файл TTF, OTF, WOFF или WOFF2.");
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+    try{
+      const r=await fetch(url.href,{mode:"cors",credentials:"omit",referrerPolicy:"no-referrer",signal:controller.signal});
+      if(!r.ok||!r.body)throw Error("Ссылка не открылась ("+r.status+").");
+      if(Number(r.headers.get("content-length"))>MAX_FONT_SIZE)throw Error("Файл больше 12 МБ.");
+      const reader=r.body.getReader(),chunks=[];let total=0;
+      while(true){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;
+        if(total>MAX_FONT_SIZE){await reader.cancel();throw Error("Файл больше 12 МБ.");}chunks.push(value);}
+      return new File(chunks,fontBaseName(url.pathname),{type:r.headers.get("content-type")||"application/octet-stream"});
+    }catch(e){throw Error("Не удалось получить прямой файл. Если сайт запрещает загрузку из браузера, скачайте шрифт сами и выберите файлы. "+(e.message||e));}
+    finally{clearTimeout(timer);}
+  }
+  function storedFontControls(){
+    if(!game.user.isGM)return "";
+    return '<details class="fxc-font-storage"><summary>Библиотека FateX (сервер / облако)</summary>'+
+      '<p class="fxc-small">TTF, OTF, WOFF, WOFF2. Выберите несколько файлов (Ctrl/Shift) или целую папку. Хранятся в защищённой папке модуля; доступны всем игрокам этого мира.</p>'+
+      '<div class="fxc-font-upload-actions"><button type="button" data-font-files>Выбрать файлы…</button><button type="button" data-font-folder>Выбрать папку…</button><button type="button" data-font-scan>Обновить папку</button></div>'+
+      '<input type="file" data-font-files-input accept="'+FONT_ACCEPT+'" multiple hidden>'+
+      '<input type="file" data-font-folder-input webkitdirectory directory multiple hidden>'+
+      '<div class="fxc-font-url"><input type="text" inputmode="url" aria-label="Прямая ссылка на файл шрифта" data-font-url placeholder="HTTPS-ссылка на .ttf / .woff2"><button type="button" data-font-url-add>Загрузить по ссылке</button></div>'+
+      '<p class="fxc-small">До 100 файлов, 12 МБ на файл. Загружайте только шрифты, которые разрешено размещать на сервере. При удалении модуля сохраните папку отдельно.</p>'+
+      '<p class="fxc-font-storage-status" data-font-storage-status aria-live="polite"></p></details>';
+  }
+  function connectStoredFontControls(panel,renderList){
+    if(!panel.querySelector(".fxc-font-storage"))return;
+    const q=s=>panel.querySelector(s),status=q("[data-font-storage-status]");
+    const controls=[q("[data-font-files]"),q("[data-font-folder]"),q("[data-font-scan]"),q("[data-font-url-add]")];
+    const files=q("[data-font-files-input]"),folder=q("[data-font-folder-input]");
+    const setState=()=>{for(const b of controls)b.disabled=fontJob; if(!("webkitdirectory" in folder))q("[data-font-folder]").disabled=true;};
+    const show=m=>{if(panel.isConnected)status.textContent=m;};
+    const run=async fn=>{
+      if(fontJob||!game.user.isGM)return;
+      fontJob=true;setState();show("Обрабатываю…");
+      try{await fn();if(panel.isConnected)renderList();}
+      catch(e){show(e.message||String(e));}
+      finally{fontJob=false;setState();storedFontUI?.();}
+    };
+    const summarize=s=>{
+      show("Загружено: "+s.added+". Пропущено: "+s.skipped+". Ошибок: "+s.failed.length+(s.failed.length?"\n"+s.failed.join("\n"):""));
+    };
+    q("[data-font-files]").addEventListener("click",()=>files.click());
+    q("[data-font-folder]").addEventListener("click",()=>folder.click());
+    for(const input of [files,folder])input.addEventListener("change",()=>{
+      const selected=Array.from(input.files??[]);input.value="";
+      if(selected.length)run(async()=>summarize(await importModuleFonts(selected,show)));
+    });
+    q("[data-font-url-add]").addEventListener("click",()=>run(async()=>{
+      const file=await downloadFontFile(q("[data-font-url]").value);
+      summarize(await importModuleFonts([file],show));
+    }));
+    q("[data-font-scan]").addEventListener("click",()=>run(async()=>{
+      // scan uses the same mutex; this explicit action already owns it.
+      const count=await scanStoredFontFolder(false,true);show("Добавлено из папки: "+count+".");
+    }));
+    setState();show("В библиотеке: "+storedFontRows().length+".");return setState;
+  }
+
   function toggleFonts() {
     const launcher=document.querySelector('#fxc-dock [data-action="fonts"]');
     if(fontPanel) {
       unbindFontPosition?.();unbindFontPosition=null;
-      fontPanel.remove();fontPanel=null;
+      storedFontUI=null;fontPanel.remove();fontPanel=null;
       launcher?.setAttribute("aria-expanded","false");
       launcher?.focus({preventScroll:true});
       return;
@@ -2509,6 +2738,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
             '<p class="fxc-small">Наведи мышь или перейди к шрифту клавишами, чтобы увидеть его здесь. Нажми на шрифт для выбора.</p>'+
           '</section>'+
         '</div>'+
+        storedFontControls()+
         '<fieldset><legend>Где применять</legend>'+
           '<label><input type="checkbox" name="cards"> Карточки модуля</label>'+
           '<label><input type="checkbox" name="sheets"> Листы персонажей FateX</label>'+
@@ -2634,6 +2864,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     panel.addEventListener("keydown",e=>{
       if(e.key==="Escape"){e.preventDefault();e.stopPropagation();toggleFonts();}
     });
+    const syncControls=connectStoredFontControls(panel,renderList);
+    storedFontUI=()=>{if(fontPanel===panel){renderList();syncControls?.();}};
     renderList();controls.search.focus({preventScroll:true});
   }
 
@@ -2930,8 +3162,10 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     css();
     loadFonts();
+    syncStoredFonts();
     applyFonts();
     dock();
+    if(game.user.isGM)scanStoredFontFolder(true);
     loadOpenActors();
     sync();
 
@@ -2993,5 +3227,6 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     );
   }
 
+  Hooks.once("init",()=>{if(game.system.id==="fatex")game.settings.register(NS,FONT_SETTING,{name:"Библиотека шрифтов FateX",scope:"world",config:false,type:Object,default:{fonts:[]},onChange:syncStoredFonts});});
   Hooks.once("ready", init);
 })();

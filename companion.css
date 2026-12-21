@@ -463,6 +463,13 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 .fxc-fonts {top:clamp(8px,11vh,110px); left:clamp(8px,8vw,95px); width:min(760px,calc(100vw - 24px)); max-height:calc(100vh - 16px); overflow:hidden; display:flex; flex-direction:column; z-index:123;}
 .fxc-fonts .fxc-head {cursor:grab; flex-shrink:0;}
 .fxc-fonts .fxc-head:active {cursor:grabbing;}
+.fxc-font-storage {border:1px solid #78694f;border-radius:4px;padding:8px;min-width:0;}
+.fxc-font-storage summary {cursor:pointer;font-weight:bold;color:#efd19b;}
+.fxc-font-upload-actions {display:flex;flex-wrap:wrap;gap:4px;}
+.fxc-font-url {display:flex;gap:4px;margin-top:8px;}
+.fxc-font-url input {flex:1;min-width:0;}
+.fxc-font-upload-actions button,.fxc-font-url button {height:auto!important;white-space:normal;}
+.fxc-font-storage-status {white-space:pre-wrap;overflow-wrap:anywhere;max-height:140px;overflow:auto;margin:6px 0 0;font-size:12px;}
 .fxc-font-form {display:grid; gap:9px; padding:12px; min-height:0; overflow:auto; overscroll-behavior:contain;}
 .fxc-font-picks {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;}
 .fxc-font-picks button {height:auto!important; min-height:36px; white-space:normal; overflow-wrap:anywhere; text-align:left;}
