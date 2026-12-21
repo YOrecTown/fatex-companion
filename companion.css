@@ -460,19 +460,31 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(p,label,summary,li,blockquote,t
 html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) {
   font-family:var(--fxc-personal-heading,Arial,sans-serif) !important;
 }
-.fxc-fonts {top:110px; left:clamp(8px,8vw,95px); width:min(440px,calc(100vw - 24px)); max-height:calc(100vh - 120px); overflow:auto; z-index:123;}
-.fxc-fonts .fxc-head {cursor:default;}
-.fxc-font-form {display:grid; gap:10px; padding:12px;}
+.fxc-fonts {top:clamp(8px,11vh,110px); left:clamp(8px,8vw,95px); width:min(760px,calc(100vw - 24px)); max-height:calc(100vh - 16px); overflow:hidden; display:flex; flex-direction:column; z-index:123;}
+.fxc-fonts .fxc-head {cursor:grab; flex-shrink:0;}
+.fxc-fonts .fxc-head:active {cursor:grabbing;}
+.fxc-font-form {display:grid; gap:9px; padding:12px; min-height:0; overflow:auto; overscroll-behavior:contain;}
 .fxc-font-picks {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;}
+.fxc-font-picks button {height:auto!important; min-height:36px; white-space:normal; overflow-wrap:anywhere; text-align:left;}
+.fxc-font-picks button[aria-pressed=true],.fxc-font-list button[aria-pressed=true] {background:#665231; border-color:#efd19b;}
 .fxc-font-form label {min-width:0;}
-.fxc-font-form label[hidden],.fxc-font-form [hidden] {display:none!important;}
-.fxc-font-form :is(select,input:not([type="checkbox"]),textarea) {width:100%; min-width:0; max-width:100%; color:#f1ecdf; background:#141b25; border:1px solid #78694f; border-radius:4px;}
+.fxc-font-form [hidden] {display:none!important;}
+.fxc-font-form :is(input:not([type="checkbox"]),textarea) {width:100%; min-width:0; max-width:100%; color:#f1ecdf; background:#141b25; border:1px solid #78694f; border-radius:4px;}
 .fxc-font-form fieldset {margin:0; border:1px solid #78694f; display:flex; flex-wrap:wrap; gap:8px; padding:6px; min-width:0;}
-.fxc-font-preview {display:grid; gap:6px; background:#252d3a; padding:8px; border-radius:4px;}
-.fxc-font-preview strong {font:700 17px/1.35 var(--fxc-preview-heading,Arial,sans-serif); overflow-wrap:anywhere;}
-.fxc-font-preview textarea {font:15px/1.45 var(--fxc-preview-body,Arial,sans-serif); padding:4px;}
-.fxc-font-form [data-font-error] {color:#ffd39e; margin:0;}
-@media (max-width:455px) {.fxc-font-picks {grid-template-columns:1fr;}.fxc-fonts {left:8px;}}
+.fxc-font-columns {display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:start; gap:10px;}
+.fxc-font-browser {display:grid; gap:5px; min-width:0;}
+.fxc-font-browser button {height:auto!important; min-width:0; white-space:normal;}
+.fxc-font-status {margin:0; font-size:11px; min-height:30px;}
+.fxc-font-list {height:clamp(125px,35vh,300px); overflow:auto; overscroll-behavior:contain; background:#141b25; padding:4px; border:1px solid #78694f; border-radius:4px;}
+.fxc-font-list button {width:100%!important; display:flex; justify-content:space-between; align-items:center; gap:6px; text-align:left; height:auto!important; min-height:29px; white-space:normal; overflow-wrap:anywhere; margin:2px 0;}
+.fxc-font-list button span {min-width:0; flex:1; font-size:14px;}
+.fxc-font-list button small {font:10px/1.2 Arial,sans-serif; text-align:right; color:#e7c78b; flex:0 0 auto; max-width:35%;}
+.fxc-font-preview {display:grid; gap:6px; background:#252d3a; padding:8px; border-radius:4px; min-width:0; align-self:start;}
+.fxc-font-preview strong {font:700 19px/1.35 var(--fxc-preview-heading,Arial,sans-serif); overflow-wrap:anywhere;}
+.fxc-font-preview textarea {font:16px/1.45 var(--fxc-preview-body,Arial,sans-serif); padding:6px; min-height:82px; max-height:160px; resize:vertical;}
+.fxc-font-preview .fxc-font-sample {font:15px/1.4 var(--fxc-preview-body,Arial,sans-serif); margin:0; overflow-wrap:anywhere;}
+.fxc-font-preview .fxc-small {margin:0;}
+@media (max-width:570px) {.fxc-fonts {left:8px;}.fxc-font-columns {grid-template-columns:1fr;}.fxc-font-preview {grid-row:1;}.fxc-font-list{height:clamp(100px,25vh,220px);}}
 
 .fxc-guide .fxc-gm-subnav {
   border-top: 1px solid rgba(255,255,255,.16);

@@ -258,12 +258,15 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   function normalize(data) {
     if (data?.layout === "overlay-v2") {
+      const map = data.anchor === "map" && Number.isFinite(data.mx) && Number.isFinite(data.my);
       return {
         layout: "overlay-v2",
         x: clamp(Number(data.x) || 0, 0, 1),
         y: clamp(Number(data.y) || 0, 0, 1),
         w: Math.max(MIN_W, Number(data.w) || 450),
-        h: Math.max(MIN_H, Number(data.h) || 560)
+        h: Math.max(MIN_H, Number(data.h) || 560),
+        anchor: map ? "map" : "screen",
+        ...(map ? {mx:data.mx,my:data.my} : {})
       };
     }
 
@@ -272,48 +275,46 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       x: 0.16,
       y: 0.12,
       w: 450,
-      h: 560
+      h: 560,
+      anchor: "screen"
     };
+  }
+
+  // Convert the visual top-left corner to a scene point. Negative/unpadded
+  // coordinates are allowed: the overlay is not clipped to the map image.
+  function cardMapPoint(x,y) {
+    const p=globalThis.canvas?.ready && canvas.canvasCoordinatesFromClient?.({x,y});
+    return p && Number.isFinite(p.x) && Number.isFinite(p.y) ? {anchor:"map",mx:p.x,my:p.y} : null;
+  }
+
+  function cardClientPoint(state,d) {
+    if(state.shared && d.anchor==="map" && globalThis.canvas?.ready && canvas.scene?.id===state.sharedScene){
+      const p=canvas.clientCoordinatesFromCanvas?.({x:d.mx,y:d.my});
+      if(p && Number.isFinite(p.x) && Number.isFinite(p.y))return p;
+    }
+    return {x:d.x*innerWidth,y:d.y*innerHeight};
+  }
+
+  function cardEdge(state,d,p,x,y){
+    const dx=Math.abs(p.x-x)>1?Math.sign(p.x-x):0,dy=Math.abs(p.y-y)>1?Math.sign(p.y-y):0;
+    state.anchorEdge=state.shared && d.anchor==="map" && (dx||dy)
+      ? ({"-1,-1":"↖","0,-1":"↑","1,-1":"↗","-1,0":"←","1,0":"→","-1,1":"↙","0,1":"↓","1,1":"↘"})[`${dx},${dy}`] : "";
+    const indicator=state.el.querySelector("[data-anchor-edge]");
+    if(indicator){indicator.hidden=!state.anchorEdge;indicator.textContent=state.anchorEdge;}
   }
 
   function position(state) {
     const d = state.preview ?? (state.shared ? state.cfg : state.localCfg ?? state.cfg);
-    const sw = innerWidth;
-    const sh = innerHeight;
-
-    if (state.collapsed) {
-      const w = Math.min(290, Math.max(140, sw - 12));
-      Object.assign(state.el.style, {
-        left: clamp(d.x * sw, 0, Math.max(0, sw - w)) + "px",
-        top: clamp(d.y * sh, 0, Math.max(0, sh - 50)) + "px",
-        width: w + "px", height: "auto", transform: "none"
-      });
-      placePortrait(state); placeChips(state);
-      return;
-    }
-
-    const w = Math.min(
-      Math.max(MIN_W, d.w),
-      Math.max(200, sw - 12)
-    );
-
-    const h = Math.min(
-      Math.max(MIN_H, d.h),
-      Math.max(180, sh - 12)
-    );
-
-    Object.assign(state.el.style, {
-      left: clamp(
-        d.x * sw, 0, Math.max(0, sw - w)
-      ) + "px",
-      top: clamp(
-        d.y * sh, 0, Math.max(0, sh - h)
-      ) + "px",
-      width: w + "px",
-      height: h + "px",
-      transform: "none"
+    const sw = innerWidth, sh = innerHeight;
+    const p=cardClientPoint(state,d);
+    const w=state.collapsed ? Math.min(290,Math.max(140,sw-12)) : Math.min(Math.max(MIN_W,d.w),Math.max(200,sw-12));
+    const h=state.collapsed ? (state.el.querySelector(".fxc-head")?.offsetHeight||50) : Math.min(Math.max(MIN_H,d.h),Math.max(180,sh-12));
+    const x=clamp(p.x,0,Math.max(0,sw-w)), y=clamp(p.y,0,Math.max(0,sh-h));
+    Object.assign(state.el.style,{
+      left:x+"px",top:y+"px",width:w+"px",height:state.collapsed?"auto":h+"px",transform:"none"
     });
-    placePortrait(state); placeChips(state);
+    cardEdge(state,d,p,x,y);
+    placePortrait(state);placeChips(state);
   }
 
   const section = (title, html, action = "") => action
@@ -395,7 +396,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   function render(state, token) {
     const a = token.actor;
-    if (!a) return;
+    if (!a || state.cardDrag) return;
     const oldBody = state.el.querySelector(".fxc-body");
     if (oldBody) state.scroll = oldBody.scrollTop;
     const edit = allowed(a);
@@ -405,11 +406,14 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const portraitOut=realPortrait(a) && state.portrait.mode!=="card";
     state.el.classList.toggle("fxc-collapsed", state.collapsed);
     state.el.classList.toggle("fxc-shared-card",state.shared);
+    const map=state.shared && state.cfg.anchor==="map";
     const pin = gm && activeScene() ? `<button type="button" data-action="share-card" aria-pressed="${state.shared}"
-      title="${state.shared ? "Открепить от общего стола" : "Закрепить на общем столе для всех"}">📌 ${state.shared ? "Общая" : "Стол"}</button>` : "";
-    const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общий стол: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
+      title="${state.shared ? "Открепить общую карточку" : "Закрепить у точки карты для всех"}">📌 ${state.shared ? "Общая" : "Закрепить"}</button>` : "";
+    const anchor=gm && state.shared ? `<button type="button" data-action="card-anchor" title="${map?"Сохранить положение относительно экрана":"Закрепить в этой точке карты"}">${map?"К экрану":"К карте"}</button>` : "";
+    const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общая карточка: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
       <strong title="${name}">${name}</strong>
-      ${pin}${state.shared && !gm ? '<span aria-label="Закреплено на общем столе" title="Закреплено мастером">📌</span>' : ""}
+      ${pin}${anchor}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
+      ${map? `<span data-anchor-edge ${state.anchorEdge?"":"hidden"} title="Точка закрепления за краем экрана">${state.anchorEdge??""}</span>` : ""}
       ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
       ${state.collapsed ? "" : sheet}
       ${!state.collapsed && portraitOut && (!state.shared || gm) ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
@@ -986,8 +990,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     }
   }
 
-  // Shared overlays are scene-local, screen-space anchors, independent of canvas
-  // visibility and zoom. Token cards still use their own token document flags.
+  // Shared overlays are scene-local, with screen or map-point anchors and
+  // fixed pixel size. Token cards still use their own token document flags.
   const sideLabels={left:"Слева",right:"Справа",top:"Сверху",bottom:"Снизу"};
   const chipsDefault={image:"",external:false,side:"bottom",offset:0.5};
   const chipsKey=k=>localKey(k).replace(":collapsed:",":fate-chips:");
@@ -1009,7 +1013,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     const record=sharedRecord(t), was=s.shared;
     s.shared=!!record; s.sharedScene=s.shared?activeScene()?.id:null;
     if(record){
-      if(s.sharedWrite || s.portraitDrag || s.chipsDrag) return;
+      if(s.sharedWrite || s.cardDrag || s.portraitDrag || s.chipsDrag) return;
       s.cfg=normalize(record);s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=normChips(record.chips);
     }else if(was){
       s.portrait=portraitLoad(s.key); s.chips=chipsLoad(s.key);
@@ -1048,17 +1052,29 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       else {
         const confirm=await foundry.applications.api.DialogV2.confirm({
           window:{title:"Закрепить карточку для всех?"},
-          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
+          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится относительно карты и сохранит размер при приближении. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
           rejectClose:false
         });
         if(!confirm || activeScene()?.id!==scene.id || cards.get(s.key)!==s)return;
         const latest=sceneToken(s.key);if(!latest)return;
         const bounds=s.el.getBoundingClientRect();
-        const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight)});
+        const pt=cardMapPoint(bounds.left,bounds.top);
+        const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight),...(pt??{anchor:"screen"})});
+        if(!pt)ui.notifications.warn("Карта недоступна: карточка временно закреплена к экрану.");
         await setSharedRecord(scene,latest,{...cfg,pinned:true,portrait:sharedPortrait(s.portrait),chips:normChips(s.chips)});
       }
       sync();
     }catch(err){fail(err);}finally{s.busy=false;}
+  }
+  async function toggleCardAnchor(s){
+    if(!game.user.isGM || !s.shared || s.sharedWrite || s.cardDrag || s.busy)return;
+    const r=s.el.getBoundingClientRect(),toMap=s.cfg.anchor!=="map";
+    const point=toMap?cardMapPoint(r.left,r.top):{anchor:"screen"};
+    if(!point){ui.notifications.warn("Не удалось определить точку карты.");return;}
+    s.cfg=normalize({...s.cfg,x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight),...point});
+    position(s);
+    const t=sceneToken(s.key);if(t?.actor)render(s,t);
+    await writeShared(s,s.cfg);
   }
   const canArrangeChips=s=>!s.shared || game.user.isGM;
   function fateCount(fate){const n=Number(fate?.current);return Number.isFinite(n)?Math.max(0,Math.floor(n)):0;}
@@ -1190,8 +1206,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     raiseWindow(el);
     bindPortrait(state); bindChips(state);
 
-    position(state);
     render(state, token);
+    position(state);
 
     let drag = null;
 
@@ -1278,7 +1294,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
     el.addEventListener("pointerdown", e => {
       if (
-        drag || (state.shared && !game.user.isGM) || e.button !== 0 || !e.isPrimary ||
+        drag || state.sharedWrite || (state.shared && !game.user.isGM) || e.button !== 0 || !e.isPrimary ||
         e.target.closest("button")
       ) return;
 
@@ -1296,66 +1312,49 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         mode,
         id: e.pointerId,
         origin: { ...(state.shared ? state.cfg : state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
+        bounds:{left:bounds.left,top:bounds.top,width:bounds.width,height:bounds.height},
         started: false,
         sx: e.clientX,
         sy: e.clientY
       };
 
+      state.cardDrag=true;
       handle.setPointerCapture(e.pointerId);
     });
 
-    el.addEventListener("pointermove", e => {
-      if (!drag || e.pointerId !== drag.id) return;
-
-      const dx = e.clientX - drag.sx;
-      const dy = e.clientY - drag.sy;
-      if (!drag.started && Math.hypot(dx,dy) < 4) return;
-      drag.started = true;
-      e.preventDefault();
-      const s = drag.origin;
-
-      state.preview = drag.mode === "move"
-        ? {
-            ...s,
-            x: clamp(
-              s.x + dx / innerWidth, 0, 1
-            ),
-            y: clamp(
-              s.y + dy / innerHeight, 0, 1
-            )
-          }
-        : {
-            ...s,
-            w: clamp(
-              s.w + dx,
-              MIN_W,
-              Math.max(MIN_W, innerWidth - 12)
-            ),
-            h: clamp(
-              s.h + dy,
-              MIN_H,
-              Math.max(MIN_H, innerHeight - 12)
-            )
-          };
-
+    const moveCard=e=>{
+      if(!drag||e.pointerId!==drag.id)return;
+      const dx=e.clientX-drag.sx,dy=e.clientY-drag.sy;
+      if(!drag.started&&Math.hypot(dx,dy)<4)return;
+      drag.started=true;e.preventDefault();
+      const s=drag.origin;
+      if(drag.mode==="move"){
+        const x=clamp(drag.bounds.left+dx,0,Math.max(0,innerWidth-drag.bounds.width));
+        const y=clamp(drag.bounds.top+dy,0,Math.max(0,innerHeight-drag.bounds.height));
+        const p=state.shared&&s.anchor==="map"?cardMapPoint(x,y):{};
+        if(p===null)return;
+        state.preview={...s,x:x/Math.max(1,innerWidth),y:y/Math.max(1,innerHeight),...p};
+      }else state.preview={...s,w:clamp(s.w+dx,MIN_W,Math.max(MIN_W,innerWidth-12)),h:clamp(s.h+dy,MIN_H,Math.max(MIN_H,innerHeight-12))};
       position(state);
-    });
+    };
+    el.addEventListener("pointermove",moveCard);
 
     const finish = (e, save) => {
       if (!drag || e.pointerId !== drag.id) return;
-
-      drag = null;
+      if(save)moveCard(e);
+      const moved=!!drag.started;
+      drag = null;state.cardDrag=false;
       const next = state.preview;
       state.preview = null;
-
       if (save && next) {
         if(state.shared) {state.cfg=next;writeShared(state,next);}
         else {state.localCfg = next;savePersonalLayout(k, next);}
-        const live = sceneToken(k);
-        if (live?.actor) render(state, live);
       }
-
-      position(state);
+      const live=sceneToken(k);
+      if(cards.get(k)===state && live?.actor){
+        if(!save || !next)loadCardRecord(state,live);
+        position(state);if(moved)render(state,live);
+      }
     };
 
     el.addEventListener(
@@ -1390,6 +1389,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if (!a) return;
 
       if (action === "share-card") {await toggleShared(state,liveToken);return;}
+      if (action === "card-anchor") {await toggleCardAnchor(state);return;}
       if (action.startsWith("chip-")) {await chipAction(state,action);return;}
       if (action === "close-personal") {
         closeActorCard(k);
@@ -1527,8 +1527,8 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if (!source) continue;
       active.add(source.cardKey);
       if (!cards.has(source.cardKey)) addCard(source);
-      else if (!cards.get(source.cardKey).preview) {
-        const s=cards.get(source.cardKey); loadCardRecord(s,source);position(s);render(s,source);
+      else if (!cards.get(source.cardKey).cardDrag && !cards.get(source.cardKey).preview) {
+        const s=cards.get(source.cardKey); loadCardRecord(s,source);render(s,source);position(s);
       }
     }
     if (globalThis.canvas?.ready) {
@@ -1543,11 +1543,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
         } else {
           const s = cards.get(k);
 
-          if (!s.preview) {
-            s.cfg = normalize(config(t));
+          if (!s.cardDrag && !s.preview) {
+            if(!s.sharedWrite)s.cfg = normalize(config(t));
             loadCardRecord(s,t);
-            position(s);
             render(s, t);
+            position(s);
           }
         }
       }
@@ -2169,7 +2169,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
   }
 
   const guidePositionKey = () => `${NS}:guide-position:${game.world.id}:${game.user.id}`;
-  function moveGuideWindow(el) {
+  function moveGuideWindow(el, positionKey=guidePositionKey) {
     const handle=el.querySelector(".fxc-head");
     const place=({x,y})=>{
       const r=el.getBoundingClientRect();
@@ -2181,13 +2181,13 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     };
     let saved=null, drag=null;
     try {
-      const p=JSON.parse(localStorage.getItem(guidePositionKey()));
+      const p=JSON.parse(localStorage.getItem(positionKey()));
       if(Number.isFinite(p?.x)&&Number.isFinite(p?.y)) saved=p;
     } catch { /* Optional local preference. */ }
-    if(saved) place(saved);
+    if(saved) place(saved);else {const r=el.getBoundingClientRect();place({x:r.left,y:r.top});}
     bindWindow(el);
     raiseWindow(el);
-    const resize=()=>{if(saved&&!drag)place(saved);};
+    const resize=()=>{if(drag)return;const r=el.getBoundingClientRect();place(saved??{x:r.left,y:r.top});};
     window.addEventListener("resize",resize);
     handle.addEventListener("pointerdown",e=>{
       if(drag||e.button!==0||!e.isPrimary||e.target.closest("button,a,input")) return;
@@ -2212,7 +2212,7 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       if(!commit) {place({x:old.left,y:old.top});return;}
       const r=el.getBoundingClientRect();
       saved={x:r.left,y:r.top};
-      try {localStorage.setItem(guidePositionKey(),JSON.stringify(saved));} catch {}
+      try {localStorage.setItem(positionKey(),JSON.stringify(saved));} catch {}
     };
     handle.addEventListener("pointermove",move);
     handle.addEventListener("pointerup",e=>finish(e,true));
@@ -2345,36 +2345,48 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
 
   const fontLibrary = [
     ["default", "По умолчанию", "Arial"],
-    ["segoe", "Segoe UI · современный", "Segoe UI"],
-    ["verdana", "Verdana · широкий", "Verdana"],
-    ["trebuchet", "Trebuchet MS · мягкий", "Trebuchet MS"],
-    ["georgia", "Georgia · книжный", "Georgia"],
-    ["cambria", "Cambria · строгий", "Cambria"],
-    ["constantia", "Constantia · литературный", "Constantia"],
-    ["palatino", "Palatino Linotype · рукописный оттенок", "Palatino Linotype"],
-    ["times", "Times New Roman · классический", "Times New Roman"],
-    ["consolas", "Consolas · моноширинный", "Consolas"],
-    ["custom", "Свой установленный шрифт", ""]
+    ["segoe", "Segoe UI", "Segoe UI"],
+    ["verdana", "Verdana", "Verdana"],
+    ["trebuchet", "Trebuchet MS", "Trebuchet MS"],
+    ["georgia", "Georgia", "Georgia"],
+    ["cambria", "Cambria", "Cambria"],
+    ["constantia", "Constantia", "Constantia"],
+    ["palatino", "Palatino Linotype", "Palatino Linotype"],
+    ["times", "Times New Roman", "Times New Roman"],
+    ["consolas", "Consolas", "Consolas"]
   ];
-  const fontKey = () => `${NS}:fonts:${game.world.id}:${game.user.id}`;
+  const fontKey = () => NS+":fonts:"+game.world.id+":"+game.user.id;
+  const fontPositionKey = () => NS+":fonts-position:"+game.world.id+":"+game.user.id;
   const defaultFonts = {body:"default",heading:"default",custom:"",cards:true,sheets:false};
-  const cleanFontName = name => /^[\p{L}\p{M}\p{N} ._-]{1,70}$/u.test(name) ? name : "";
+  const cleanFontName = name => {
+    const n=String(name??"").trim();
+    return /^[^\u0000-\u001f\u007f"\\<>]{1,140}$/u.test(n) ? n : "";
+  };
+  const cleanFontId = (id, legacyCustom="") => {
+    if(fontLibrary.some(([key])=>key===id)) return id;
+    const name=cleanFontName(id==="custom"?legacyCustom:typeof id==="string"&&id.startsWith("family:")?id.slice(7):"");
+    return name?"family:"+name:"default";
+  };
+  const fontFamily = (id, custom="") => {
+    const valid=cleanFontId(id,custom);
+    return valid.startsWith("family:")?valid.slice(7):fontLibrary.find(([key])=>key===valid)?.[2]||"Arial";
+  };
+  const fontLabel=id=>id==="default"?"По умолчанию":fontFamily(id);
   let personalFonts = {...defaultFonts};
-  let fontPanel = null;
+  let fontPanel = null, unbindFontPosition = null, localFontFamilies = null;
 
   function normalizeFonts(value) {
-    const isPreset = id => fontLibrary.some(([key])=>key===id);
     return {
-      body:isPreset(value?.body) ? value.body : "default",
-      heading:isPreset(value?.heading) ? value.heading : "default",
-      custom:cleanFontName(String(value?.custom ?? "").trim()),
+      body:cleanFontId(value?.body,value?.custom),
+      heading:cleanFontId(value?.heading,value?.custom),
+      custom:"",
       cards:value?.cards!==false,
       sheets:value?.sheets===true
     };
   }
   function fontStack(id, custom) {
-    const family = id==="custom" ? cleanFontName(custom) : fontLibrary.find(([key])=>key===id)?.[2];
-    return family && id!=="default" ? `"${family}", Arial, sans-serif` : "Arial, sans-serif";
+    const family=fontFamily(id,custom);
+    return cleanFontId(id,custom)==="default"?"Arial, sans-serif":'"'+family+'", Arial, sans-serif';
   }
   function loadFonts() {
     try { personalFonts=normalizeFonts(JSON.parse(localStorage.getItem(fontKey()))); }
@@ -2389,9 +2401,41 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
       (personalFonts.body!=="default" || personalFonts.heading!=="default"));
   }
 
+  function foundryFontFamilies() {
+    const list=[];
+    for(const f of document.fonts??[]) list.push(String(f.family??"").replace(/^(['"])(.*)\1$/,"$2"));
+    list.push(...Object.keys(globalThis.CONFIG?.fontDefinitions??{}));
+    try { list.push(...Object.keys(game.settings.get("core","fonts")??{})); } catch {}
+    return list.map(cleanFontName).filter(Boolean);
+  }
+  function fontCatalog(draft) {
+    const unique=new Map();
+    const add=(name,source,id=null)=>{
+      const family=cleanFontName(name);
+      if(!family)return;
+      const key=family.toLocaleLowerCase();
+      const prior=unique.get(key);
+      const preset=fontLibrary.find(([k,,familyName])=>k!=="default"&&familyName.toLocaleLowerCase()===key);
+      if(prior && source==="вариант")return;
+      unique.set(key,{id:id??preset?.[0]??"family:"+family,label:family,source});
+    };
+    if(localFontFamilies===null) {
+      for(const [id,,family] of fontLibrary.slice(1)) add(family,"вариант",id);
+      for(const family of ["Arial","Arial Narrow","Aptos","Calibri","Candara","Century Gothic","Comic Sans MS","Courier New","Franklin Gothic Medium","Garamond","Impact","Lucida Sans Unicode","Microsoft Sans Serif","Segoe Print","Tahoma"]) add(family,"вариант");
+    }
+    for(const family of foundryFontFamilies()) add(family,"Foundry");
+    for(const family of localFontFamilies??[]) add(family,"на компьютере");
+    for(const id of [draft.body,draft.heading]) if(id!=="default") {
+      const family=fontFamily(id),old=unique.get(family.toLocaleLowerCase());
+      if(old)old.id=id;else add(family,"выбран ранее",id);
+    }
+    return [{id:"default",label:"По умолчанию",source:"Arial"},...[...unique.values()].sort((a,b)=>a.label.localeCompare(b.label,"ru",{sensitivity:"base"}))];
+  }
+
   function toggleFonts() {
     const launcher=document.querySelector('#fxc-dock [data-action="fonts"]');
     if(fontPanel) {
+      unbindFontPosition?.();unbindFontPosition=null;
       fontPanel.remove();fontPanel=null;
       launcher?.setAttribute("aria-expanded","false");
       launcher?.focus({preventScroll:true});
@@ -2403,70 +2447,144 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     panel.className="fxc fxc-fonts";
     panel.setAttribute("role","dialog");
     panel.setAttribute("aria-labelledby","fxc-font-title");
-    const options=(value,custom)=>fontLibrary.map(([key,label])=>
-      `<option value="${key}" ${value===key?"selected":""} style='font-family:${esc(fontStack(key,custom))}'>${label}</option>`).join("");
-    panel.innerHTML=`
-      <header class="fxc-head"><strong id="fxc-font-title">Шрифты FateX</strong><button type="button" data-font-close aria-label="Закрыть">×</button></header>
-      <form class="fxc-font-form">
-        <div class="fxc-font-picks">
-          <label>Основной текст<select name="body">${options(personalFonts.body,personalFonts.custom)}</select></label>
-          <label>Заголовки<select name="heading">${options(personalFonts.heading,personalFonts.custom)}</select></label>
-        </div>
-        <label data-custom-font hidden>Название шрифта, установленного на твоём компьютере
-          <input name="custom" maxlength="70" value="${esc(personalFonts.custom)}" placeholder="Например, PT Serif">
-        </label>
-        <fieldset><legend>Где применять</legend>
-          <label><input type="checkbox" name="cards" ${personalFonts.cards?"checked":""}> Карточки модуля</label>
-          <label><input type="checkbox" name="sheets" ${personalFonts.sheets?"checked":""}> Листы персонажей FateX</label>
-        </fieldset>
-        <div class="fxc-font-preview">
-          <strong>Мэриголд Торн · Аспекты</strong>
-          <textarea rows="2" aria-label="Текст для предпросмотра">Женщина-учёный в мире чудовищ. Быстрый +2, Внимательный +3.</textarea>
-        </div>
-        <p class="fxc-small">Настройка только для тебя. Если шрифт не установлен, будет использован обычный.</p>
-        <p data-font-error aria-live="polite" hidden></p>
-        <div class="fxc-row"><button type="submit">Применить</button><button type="button" data-font-reset>Сбросить</button></div>
-      </form>`;
+    panel.innerHTML=
+      '<header class="fxc-head"><strong id="fxc-font-title">Шрифты FateX</strong><button type="button" data-font-close aria-label="Закрыть">×</button></header>'+
+      '<form class="fxc-font-form">'+
+        '<div class="fxc-font-picks" role="group" aria-label="Какой текст изменить">'+
+          '<button type="button" data-font-target="body" aria-pressed="true">Текст: <b></b></button>'+
+          '<button type="button" data-font-target="heading" aria-pressed="false">Заголовки: <b></b></button>'+
+        '</div>'+
+        '<div class="fxc-font-columns">'+
+          '<section class="fxc-font-browser" aria-label="Выбор шрифта">'+
+            '<button type="button" data-font-discover>Загрузить шрифты компьютера</button>'+
+            '<p class="fxc-small fxc-font-status" data-font-status aria-live="polite"></p>'+
+            '<input name="search" type="search" maxlength="140" aria-label="Поиск шрифта" placeholder="Найти шрифт">'+
+            '<div class="fxc-font-list" role="group" aria-label="Список шрифтов"></div>'+
+            '<button type="button" data-font-manual disabled>Использовать введённое название</button>'+
+          '</section>'+
+          '<section class="fxc-font-preview" aria-label="Предпросмотр">'+
+            '<p class="fxc-small">Предпросмотр · <span data-font-preview-name></span></p>'+
+            '<strong data-font-sample-heading>Мэриголд Торн · Аспекты</strong>'+
+            '<textarea rows="4" aria-label="Текст для предпросмотра">Женщина-учёный в мире чудовищ. Быстрый +2, Внимательный +3.</textarea>'+
+            '<p class="fxc-font-sample">Ёж, щука, 0123456789 · Aa Бб Вв — …</p>'+
+            '<p class="fxc-small">Наведи мышь или перейди к шрифту клавишами, чтобы увидеть его здесь. Нажми на шрифт для выбора.</p>'+
+          '</section>'+
+        '</div>'+
+        '<fieldset><legend>Где применять</legend>'+
+          '<label><input type="checkbox" name="cards"> Карточки модуля</label>'+
+          '<label><input type="checkbox" name="sheets"> Листы персонажей FateX</label>'+
+        '</fieldset>'+
+        '<p class="fxc-small">Выбор сохраняется только для тебя. Если шрифт или кириллица недоступны, будет обычный запасной шрифт. Список компьютера не отправляется другим игрокам.</p>'+
+        '<div class="fxc-row"><button type="submit">Применить</button><button type="button" data-font-reset>Сбросить</button></div>'+
+      '</form>';
     document.body.appendChild(panel);
-    bindWindow(panel);raiseWindow(panel);
+    unbindFontPosition=moveGuideWindow(panel,fontPositionKey);
     launcher?.setAttribute("aria-expanded","true");
-    const form=panel.querySelector("form"), controls=form.elements;
-    const getDraft=()=>({
-      body:controls.body.value,heading:controls.heading.value,custom:controls.custom.value.trim(),
-      cards:controls.cards.checked,sheets:controls.sheets.checked
-    });
-    const preview=()=>{
-      const values=getDraft(), p=panel.querySelector(".fxc-font-preview");
-      const custom=values.body==="custom" || values.heading==="custom";
-      panel.querySelector("[data-custom-font]").hidden=!custom;
-      p.style.setProperty("--fxc-preview-body",fontStack(values.body,values.custom));
-      p.style.setProperty("--fxc-preview-heading",fontStack(values.heading,values.custom));
-      panel.querySelector("[data-font-error]").hidden=true;
+    const form=panel.querySelector("form"), controls=form.elements, list=panel.querySelector(".fxc-font-list");
+    const status=panel.querySelector("[data-font-status]");
+    const discover=panel.querySelector("[data-font-discover]");
+    const manual=panel.querySelector("[data-font-manual]");
+    const draft={...personalFonts};
+    let target="body";
+    controls.cards.checked=draft.cards;controls.sheets.checked=draft.sheets;
+    const preview=(candidate=null)=>{
+      const values=candidate?{...draft,[target]:candidate}:draft;
+      const p=panel.querySelector(".fxc-font-preview");
+      p.style.setProperty("--fxc-preview-body",fontStack(values.body));
+      p.style.setProperty("--fxc-preview-heading",fontStack(values.heading));
+      p.querySelector("[data-font-preview-name]").textContent=fontLabel(values[target]);
     };
-    form.addEventListener("input",preview);
-    form.addEventListener("change",preview);
+    const syncTarget=()=>{
+      for(const button of panel.querySelectorAll("[data-font-target]")){
+        const part=button.dataset.fontTarget;
+        button.setAttribute("aria-pressed",String(part===target));
+        button.querySelector("b").textContent=fontLabel(draft[part]);
+      }
+      for(const button of list.querySelectorAll("button[data-font-id]")){
+        const selected=button.dataset.fontId===draft[target] || (button.dataset.fontId!=="default"&&draft[target]!=="default"&&fontFamily(button.dataset.fontId).toLocaleLowerCase()===fontFamily(draft[target]).toLocaleLowerCase());
+        button.setAttribute("aria-pressed",String(selected));
+      }
+    };
+    const renderList=()=>{
+      const q=controls.search.value.trim().toLocaleLowerCase();
+      list.replaceChildren();
+      for(const row of fontCatalog(draft).filter(r=>r.label.toLocaleLowerCase().includes(q))){
+        const button=document.createElement("button");
+        button.type="button";button.dataset.fontId=row.id;
+        const name=document.createElement("span");name.textContent=row.label;
+        name.style.fontFamily=fontStack(row.id);
+        const source=document.createElement("small");source.textContent=row.source;
+        button.append(name,source);list.append(button);
+      }
+      if(!list.children.length){const p=document.createElement("p");p.textContent="Шрифт не найден.";p.className="fxc-small";list.append(p);}
+      manual.disabled=!cleanFontName(controls.search.value);
+      syncTarget();preview();
+    };
+    const choose=id=>{draft[target]=cleanFontId(id);syncTarget();preview();};
+    const chooseManual=()=>{
+      const name=cleanFontName(controls.search.value);
+      if(!name)return;
+      choose("family:"+name);renderList();
+    };
+    for(const button of panel.querySelectorAll("[data-font-target]"))button.addEventListener("click",()=>{
+      target=button.dataset.fontTarget;syncTarget();preview();
+    });
+    controls.search.addEventListener("input",renderList);
+    controls.search.addEventListener("keydown",e=>{
+      if(e.key==="Enter"){e.preventDefault();const button=list.querySelector("button[data-font-id]");if(button)choose(button.dataset.fontId);else chooseManual();}
+    });
+    manual.addEventListener("click",chooseManual);
+    list.addEventListener("click",e=>{const b=e.target.closest("button[data-font-id]");if(b)choose(b.dataset.fontId);});
+    list.addEventListener("pointerover",e=>{const b=e.target.closest("button[data-font-id]");if(b)preview(b.dataset.fontId);});
+    list.addEventListener("pointerleave",()=>preview());
+    list.addEventListener("focusin",e=>{const b=e.target.closest("button[data-font-id]");if(b)preview(b.dataset.fontId);});
+    list.addEventListener("focusout",e=>{if(!list.contains(e.relatedTarget))preview();});
+    list.addEventListener("keydown",e=>{
+      if(!["ArrowUp","ArrowDown","Home","End"].includes(e.key))return;
+      const buttons=[...list.querySelectorAll("button[data-font-id]")];
+      if(!buttons.length)return;
+      const i=buttons.indexOf(document.activeElement);
+      const j=e.key==="Home"?0:e.key==="End"?buttons.length-1:clamp(i+(e.key==="ArrowUp"?-1:1),0,buttons.length-1);
+      e.preventDefault();buttons[j].focus();
+    });
+    const supported=typeof window.queryLocalFonts==="function";
+    discover.disabled=!supported;
+    const statusText=()=>{
+      status.textContent=localFontFamilies!==null
+        ?"Получено семейств шрифтов: "+localFontFamilies.length+". Включены доступные браузеру и Foundry."
+        :supported?"Пока показаны варианты и шрифты Foundry. Нажми кнопку, чтобы получить список шрифтов устройства."
+        :"Этот клиент не предоставляет полный список шрифтов устройства. Можно выбрать вариант, шрифт Foundry или ввести название.";
+    };
+    statusText();
+    discover.addEventListener("click",async()=>{
+      if(!supported)return;
+      discover.disabled=true;status.textContent="Получаю список шрифтов…";
+      try {
+        const fonts=await window.queryLocalFonts();
+        const unique=new Map();
+        for(const row of fonts){const family=cleanFontName(row.family);if(family)unique.set(family.toLocaleLowerCase(),family);}
+        localFontFamilies=[...unique.values()];
+        if(fontPanel===panel){statusText();renderList();}
+      } catch {
+        if(fontPanel===panel)status.textContent="Доступ к шрифтам устройства не получен. Остаются варианты, шрифты Foundry и ручной ввод.";
+      } finally {if(fontPanel===panel)discover.disabled=false;}
+    });
     form.addEventListener("submit",e=>{
       e.preventDefault();
-      const values=getDraft();
-      if((values.body==="custom" || values.heading==="custom")&&!cleanFontName(values.custom)) {
-        const warning=panel.querySelector("[data-font-error]");
-        warning.textContent="Укажи название шрифта. Подойдут буквы, цифры, пробел, точка, дефис и подчёркивание.";
-        warning.hidden=false;controls.custom.focus();return;
-      }
-      personalFonts=normalizeFonts(values);
+      personalFonts=normalizeFonts({...draft,cards:controls.cards.checked,sheets:controls.sheets.checked});
       try { localStorage.setItem(fontKey(),JSON.stringify(personalFonts)); } catch {}
       applyFonts();toggleFonts();
     });
     panel.querySelector("[data-font-reset]").addEventListener("click",()=>{
-      controls.body.value=controls.heading.value="default";
-      controls.custom.value="";controls.cards.checked=true;controls.sheets.checked=false;
-      preview();
+      Object.assign(draft,defaultFonts);
+      controls.search.value="";controls.cards.checked=true;controls.sheets.checked=false;
+      renderList();
     });
     panel.querySelector("[data-font-close]").addEventListener("click",toggleFonts);
     panel.addEventListener("keydown",e=>{
       if(e.key==="Escape"){e.preventDefault();e.stopPropagation();toggleFonts();}
     });
-    preview();controls.body.focus({preventScroll:true});
+    renderList();controls.search.focus({preventScroll:true});
   }
 
   function dock() {
@@ -2769,7 +2887,11 @@ import {bindWindow, raiseWindow} from "./window-layer.mjs";
     Hooks.on("canvasTearDown", () => {for(const [k,s] of cards)if(s.shared || !k.startsWith(personalKeyPrefix)){removeCardNodes(s);cards.delete(k);}});
     Hooks.on("updateScene", scene => {if(scene.id===activeScene()?.id)sync();});
     Hooks.on("canvasPan", () => {
-      for (const s of cards.values()) if (s.portrait.mode === "float") placePortrait(s);
+      for (const s of cards.values()) {
+        if(s.cardDrag)continue;
+        if(s.shared && s.cfg.anchor==="map")position(s);
+        else if(s.portrait.mode==="float")placePortrait(s);
+      }
     });
     Hooks.on("createActor", sync);
     Hooks.on("deleteActor", actor => {
