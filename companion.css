@@ -541,3 +541,8 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 
 .fxc-card-choice-group {display:flex;flex:1 1 0;gap:3px;min-width:0;}
 .fxc-actor-choice .fxc-card-choice-group button[data-action="close-window"] {flex:0 0 auto!important;min-width:22px!important;padding:2px 6px;}
+
+/* Keep character windows, detached portraits and fate chips below Foundry UI.
+   The empty layer never intercepts map clicks, and fixed children retain scene coordinates. */
+#fxc-card-layer {position:fixed;inset:0;z-index:calc(var(--z-index-app,30) - 1);pointer-events:none;overflow:visible;}
+#fxc-card-layer > .fxc {pointer-events:auto;}

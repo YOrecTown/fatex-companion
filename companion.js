@@ -1,4 +1,4 @@
-import {bindWindow, raiseWindow} from "./window-layer.mjs";
+import {bindWindow, raiseWindow, mountCardWindow} from "./window-layer.mjs";
 import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
 
 /* FateX Scene Kit | Foundry VTT 14 | FateX */
@@ -986,7 +986,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       '</div><button type="button" data-portrait-resize role="slider" aria-label="Масштаб портрета" '+
       'aria-valuemin="140" aria-valuemax="520" title="Потяни за угол, чтобы изменить размер"></button>';
     s.portraitNode=node;
-    document.body.appendChild(node);
+    mountCardWindow(node,s.key);
     bindWindow(node);
     const live=()=>sceneToken(s.key)?.actor;
     const redraw=()=>{const t=sceneToken(s.key);if(t?.actor) render(s,t);};
@@ -1324,7 +1324,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
   function bindChips(s){
     const node=document.createElement("aside");node.className="fxc fxc-fate-chip-panel";node.hidden=true;
-    node.setAttribute("aria-label","Жетоны судьбы персонажа");s.chipsNode=node;document.body.appendChild(node);
+    node.setAttribute("aria-label","Жетоны судьбы персонажа");s.chipsNode=node;mountCardWindow(node,s.key);
     bindWindow(node);
     node.addEventListener("click",e=>{const action=e.target.closest("[data-chip-action]")?.dataset.chipAction;if(action)chipAction(s,action);});
     node.addEventListener("pointerdown",e=>{
@@ -1369,7 +1369,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
 
     loadCardRecord(state,token);
     cards.set(k, state);
-    document.body.appendChild(el);
+    mountCardWindow(el,k);
     bindWindow(el);
     raiseWindow(el);
     bindPortrait(state); bindChips(state);
