@@ -527,3 +527,8 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 /* Map-pinned DOM windows use viewport geometry, not scene scale. */
 .fxc.fxc-map-fixed {position:fixed!important;box-sizing:border-box!important;transform-origin:0 0!important;scale:none!important;translate:none!important;zoom:1!important;}
 .fxc.fxc-overlay-card.fxc-map-fixed {max-width:none!important;max-height:none!important;flex-shrink:0!important;}
+
+/* Shared cards: per-viewer resize and scrolling, map anchor unchanged. */
+.fxc.fxc-viewer-card .fxc-head {cursor:default;}
+.fxc.fxc-overlay-card .fxc-body {scrollbar-gutter:stable;}
+.fxc.fxc-overlay-card .fxc-grip {z-index:2;}

@@ -73,6 +73,22 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     } catch { /* The in-memory layout works until reload. */ }
   }
 
+  // Shared geometry stays in scene flags; each viewer stores only dimensions.
+  const sharedSizeKey=(k,scene)=>localKey(k).replace(":collapsed:",":shared-size:")+":"+scene;
+  function readSharedSize(k,scene) {
+    try {
+      const d=JSON.parse(prefGet(sharedSizeKey(k,scene)));
+      return Number.isFinite(d?.w)&&Number.isFinite(d?.h)
+        ? {w:clamp(d.w,MIN_W,10000),h:clamp(d.h,MIN_H,10000)} : null;
+    } catch {return null;}
+  }
+  function saveSharedSize(s,size) {
+    s.sharedSize=size;
+    const k=sharedSizeKey(s.key,s.sharedScene);
+    if(size)prefSet(k,JSON.stringify(size));else prefRemove(k);
+  }
+  const viewLayout=s=>s.preview??(s.shared?{...s.cfg,...s.sharedSize}:s.localCfg??s.cfg);
+
   function visibilityButton(item) {
     if (!game.user.isGM || !concealTypes.has(item.type)) return "";
     const hidden = concealed(item);
@@ -178,6 +194,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       saveCollapsed(source.cardKey,false);
       addCard(source);
     }
+    if(source.sharedRecord)focusSharedCard(source.cardKey);
     renderCardMenu();actorMenu();
   }
   function closeCard(k) {
@@ -361,7 +378,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
 
   function position(state) {
-    const d = state.preview ?? (state.shared ? state.cfg : state.localCfg ?? state.cfg);
+    const d = viewLayout(state);
     const sw = innerWidth, sh = innerHeight, map=mapCard(state);
     const p=cardClientPoint(state,d);
     // Map anchors are absolute scene points. Never snap to the viewport edge
@@ -473,14 +490,17 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     const portraitOut=realPortrait(a) && state.portrait.mode!=="card";
     state.el.classList.toggle("fxc-collapsed", state.collapsed);
     state.el.classList.toggle("fxc-shared-card",state.shared);
+    state.el.classList.toggle("fxc-viewer-card",state.shared&&!gm);
     const map=state.shared && state.cfg.anchor==="map";
     const pin = gm && activeScene() ? `<button type="button" data-action="share-card" aria-pressed="${state.shared}"
       title="${state.shared ? "Открепить общую карточку" : "Закрепить у точки карты для всех"}">📌 ${state.shared ? "Общая" : "Закрепить"}</button>` : "";
     const anchor=gm && state.shared ? `<button type="button" data-action="card-anchor" title="${map?"Сохранить положение относительно экрана":"Закрепить в этой точке карты"}">${map?"К экрану":"К карте"}</button>` : "";
+    const personalSize=state.shared && state.sharedSize && !state.collapsed
+      ? '<button type="button" data-action="reset-shared-size" title="Вернуть исходный размер карточки только у себя" aria-label="Вернуть общий размер">↺</button>' : "";
     const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общая карточка: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
       <strong title="${name}">${name}</strong>
       <button type="button" class="fxc-close-card" data-action="close-personal" title="Закрыть карточку только у себя" aria-label="Закрыть карточку">${state.collapsed?"×":"× Закрыть"}</button>
-      ${pin}${anchor}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
+      ${pin}${anchor}${personalSize}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
       ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
       ${state.collapsed ? "" : sheet}
       ${!state.collapsed && portraitOut && (!state.shared || gm) ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
@@ -588,7 +608,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       ${body}${details}
       ${edit ? "" : '<p class="fxc-muted fxc-small">Только просмотр.</p>'}
     </main>
-    ${!state.shared || gm ? `<div class="fxc-grip" data-resize="1" title="${state.shared ? "Изменить общий размер" : "Изменить размер у себя"}"></div>` : ""}`;
+    <div class="fxc-grip" data-resize="1" title="${gm&&state.shared?"Тяни для личного размера; Shift + перетаскивание — размер для всех":"Тяни за угол, чтобы изменить размер только у себя"}"></div>`;
 
     state.el.querySelector(".fxc-body").scrollTop = state.scroll || 0;
     refreshPortrait(state,a); refreshChips(state,a);
@@ -1079,8 +1099,10 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       fy:Number.isFinite(p?.fy)&&!p.scene?clamp(p.fy,0,1):clamp((q?.y??p?.y??80)/Math.max(1,innerHeight),0,1)};
   }
   function loadCardRecord(s,t){
-    const record=sharedRecord(t), was=s.shared;
+    const record=sharedRecord(t), was=s.shared, oldScene=s.sharedScene;
     s.shared=!!record; s.sharedScene=s.shared?activeScene()?.id:null;
+    if(s.shared && (!was || oldScene!==s.sharedScene))s.sharedSize=readSharedSize(s.key,s.sharedScene);
+    if(!s.shared)s.sharedSize=null;
     if(record){
       if(s.sharedWrite || s.cardDrag || s.portraitDrag || s.chipsDrag) return;
       s.cfg=normalize(record);
@@ -1139,7 +1161,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       if(s.shared){
         // Keep the just-used visual configuration when withdrawing the shared card.
         const r=s.el.getBoundingClientRect();
-        const layout=normalize({...s.cfg,anchor:"screen",x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight)});
+        const layout=normalize({...viewLayout(s),anchor:"screen",x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight)});
         const {fx,fy,...basePortrait}=s.portrait;
         const portrait={...basePortrait,scene:null,...(s.portrait.mode==="float"?{x:(fx??0.1)*innerWidth,y:(fy??0.1)*innerHeight}:{})};
         const saved=await Promise.all([prefSet(layoutKey(s.key),JSON.stringify(layout)),prefSet(portraitKey(s.key),JSON.stringify(portrait)),prefSet(chipsKey(s.key),JSON.stringify(normChips(s.chips)))]);
@@ -1149,7 +1171,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       else {
         const confirm=await foundry.applications.api.DialogV2.confirm({
           window:{title:"Закрепить карточку для всех?"},
-          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка закрепится в точке карты, будет увеличиваться и уменьшаться вместе с картой. Если точка уйдёт за экран, карточка уйдёт вместе с ней. Права на штатный лист не меняются. Перемещать общее окно сможет только мастер.</p>",
+          content:"<p>Все участники этой сцены увидят карточку, кроме аспектов и последствий, скрытых мастером. Карточка привязана к точке карты и масштабируется вместе с ней. Каждый может прокручивать, растягивать, сворачивать и закрывать её только у себя. Общую точку карты меняет мастер. Права на полный лист и редактирование не меняются.</p>",
           rejectClose:false
         });
         if(!confirm || activeScene()?.id!==scene.id || cards.get(s.key)!==s)return;
@@ -1400,9 +1422,12 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     });
     el.addEventListener("dragend", clearDragStress);
 
+    // Do not pass wheel gestures through to Foundry's canvas zoom.
+    // Default browser scrolling of the body (including touchpad) is preserved.
+    el.addEventListener("wheel", e=>e.stopPropagation(), {passive:true});
     el.addEventListener("pointerdown", e => {
       if (
-        drag || state.sharedWrite || (state.shared && !game.user.isGM) || e.button !== 0 || !e.isPrimary ||
+        drag || state.sharedWrite || e.button !== 0 || !e.isPrimary ||
         e.target.closest("button")
       ) return;
 
@@ -1412,14 +1437,16 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
           ? "move"
           : null;
 
-      if (!mode || (state.collapsed && mode === "resize")) return;
+      if (!mode || (state.collapsed && mode === "resize") ||
+        (mode==="move" && state.shared && !game.user.isGM)) return;
 
       const handle = e.target.closest(mode === "move" ? "[data-move]" : "[data-resize]");
       const bounds = el.getBoundingClientRect();
       drag = {
         mode,
         id: e.pointerId,
-        origin: { ...(state.shared ? state.cfg : state.localCfg ?? state.cfg), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
+        globalSize:mode==="resize"&&state.shared&&game.user.isGM&&e.shiftKey,
+        origin: { ...viewLayout(state), ...(mode === "move" ? {x:bounds.left / innerWidth,y:bounds.top / innerHeight} : {}) },
         bounds:{left:bounds.left,top:bounds.top,width:bounds.width,height:bounds.height},scale:mapRatio(state),
         started: false,
         sx: e.clientX,
@@ -1454,12 +1481,22 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     const finish = (e, save) => {
       if (!drag || e.pointerId !== drag.id) return;
       if(save)moveCard(e);
-      const moved=!!drag.started;
+      const moved=!!drag.started, mode=drag.mode, globalSize=drag.globalSize;
       drag = null;state.cardDrag=false;
       const next = state.preview;
       state.preview = null;
       if (save && next) {
-        if(state.shared) {state.cfg=next;writeShared(state,next);}
+        if(state.shared) {
+          if(mode==="resize" && !globalSize)saveSharedSize(state,{w:next.w,h:next.h});
+          else if(mode==="resize") {
+            saveSharedSize(state,null);
+            const size={w:next.w,h:next.h};state.cfg={...state.cfg,...size};writeShared(state,size);
+          } else {
+            // Moving the shared anchor must never publish a viewer's custom dimensions.
+            const point={x:next.x,y:next.y,...(next.anchor==="map"?{mx:next.mx,my:next.my}:{})};
+            state.cfg={...state.cfg,...point};writeShared(state,point);
+          }
+        }
         else {state.localCfg = next;savePersonalLayout(k, next);}
       }
       const live=sceneToken(k);
@@ -1516,6 +1553,10 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         setCollapsed(k, !state.collapsed);
         state.el.querySelector('[data-action="collapse"]')?.focus();
         return;
+      }
+
+      if(action==="reset-shared-size" && state.shared) {
+        saveSharedSize(state,null);position(state);render(state,liveToken);return;
       }
 
       if (action === "reset-layout" && !state.shared) {
@@ -1613,6 +1654,17 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     renderCardMenu();
   }
 
+  function focusSharedCard(k) {
+    const s=cards.get(k);
+    if(!s?.shared)return;
+    setCollapsed(k,false);raiseWindow(s.el);
+    const r=s.el.getBoundingClientRect();
+    if(mapCard(s)&&(r.left<0||r.top<0||r.right>innerWidth||r.bottom>innerHeight)){
+      const d=viewLayout(s),z=d.mapScale||s.referenceZoom||1;
+      canvas.pan?.({x:d.mx+d.w/(2*z),y:d.my+d.h/(2*z)});
+    }
+  }
+
   function renderCardMenu() {
     const menu = document.getElementById("fxc-card-menu");
     if (!menu || menu.hidden) return;
@@ -1623,6 +1675,10 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       button.dataset.action=closed?"restore-window":"personal-card";
       button.textContent=(closed?"Открыть":state.collapsed?"Развернуть":"Свернуть")+": "+name;
       box.append(button);
+      if(!closed && state.shared){
+        const f=document.createElement("button");f.type="button";f.dataset.key=k;f.dataset.action="focus-shared";
+        f.textContent="К карточке";f.title="Развернуть и найти карточку на карте только у себя";box.append(f);
+      }
       if(!closed){
         const c=document.createElement("button");c.type="button";c.dataset.key=k;c.dataset.action="close-window";c.textContent="× Закрыть";c.title="Закрыть только у себя";box.append(c);
       }
@@ -3025,7 +3081,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         renderCardMenu();
       }
       if (a === "close-window") {closeCard(control.dataset.key);return;}
-      if (a === "restore-window") {restoreCard(control.dataset.key);return;}
+      if (a === "restore-window") {restoreCard(control.dataset.key);focusSharedCard(control.dataset.key);return;}
+      if (a === "focus-shared") {focusSharedCard(control.dataset.key);setMenu("fxc-card-menu",false);return;}
       if (a === "personal-card") {
         const state = cards.get(control.dataset.key);
         if (state) setCollapsed(control.dataset.key, !state.collapsed);
