@@ -532,3 +532,12 @@ html.fxc-use-sheet-font .fxc-fatex-character :is(h1,h2,h3,h4,.fatex-desk__name) 
 .fxc.fxc-viewer-card .fxc-head {cursor:default;}
 .fxc.fxc-overlay-card .fxc-body {scrollbar-gutter:stable;}
 .fxc.fxc-overlay-card .fxc-grip {z-index:2;}
+
+/* Independent personal and tabletop actor views. */
+.fxc-card-kind {display:block;font:normal 10px/1.1 Arial,sans-serif;opacity:.8;margin-top:3px;}
+.fxc-actor-choice {display:grid;gap:3px;padding:5px 0;border-bottom:1px solid #6b5b40;}
+.fxc-actor-choice .fxc-card-menu-row button {flex:1 1 0!important;min-width:0!important;white-space:normal!important;}
+.fxc-open-card-choice {border-color:#e4c57c!important;}
+
+.fxc-card-choice-group {display:flex;flex:1 1 0;gap:3px;min-width:0;}
+.fxc-actor-choice .fxc-card-choice-group button[data-action="close-window"] {flex:0 0 auto!important;min-width:22px!important;padding:2px 6px;}

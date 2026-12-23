@@ -49,12 +49,22 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
 
   const localKey = k => `${NS}:collapsed:${game.world.id}:${game.user.id}:${k}`;
   function readCollapsed(k) {
-    try { return prefGet(localKey(k)) === "1"; }
+    try {
+      const current=prefGet(localKey(k));
+      if(current!==null && current!==undefined)return current==="1";
+      if(k.startsWith("shared-actor:")){
+        const previous=prefGet(localKey(sharedLegacyKey(k)))==="1";
+        prefSet(localKey(k),previous?"1":"0");
+        return previous;
+      }
+      return false;
+    }
     catch { return false; }
   }
   function saveCollapsed(k, value) {
     try {
       if (value) prefSet(localKey(k), "1");
+      else if(k.startsWith("shared-actor:"))prefSet(localKey(k),"0");
       else prefRemove(localKey(k));
     } catch { /* The in-memory state works without storage. */ }
   }
@@ -74,7 +84,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
 
   // Shared geometry stays in scene flags; each viewer stores only dimensions.
-  const sharedSizeKey=(k,scene)=>localKey(k).replace(":collapsed:",":shared-size:")+":"+scene;
+  const sharedLegacyKey=k=>k.startsWith("shared-actor:")?"actor:"+k.slice("shared-actor:".length):k;
+  const sharedSizeKey=(k,scene)=>localKey(sharedLegacyKey(k)).replace(":collapsed:",":shared-size:")+":"+scene;
   function readSharedSize(k,scene) {
     try {
       const d=JSON.parse(prefGet(sharedSizeKey(k,scene)));
@@ -131,6 +142,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
 
   const personalKeyPrefix = "actor:";
+  const sharedKeyPrefix = "shared-actor:";
   const personalActorIdsKey = () => `${NS}:actors-open:${game.world.id}:${game.user.id}`;
   let personalActorIds = new Set();
 
@@ -148,7 +160,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   function publishedSource(id) {
     const record = sharedActors()[id], actor = actorById(id);
     return record?.pinned === true && actor?.type === "character"
-      ? {actor, cardKey:personalKeyPrefix + id, sharedRecord:record} : null;
+      ? {actor, cardKey:sharedKeyPrefix + id, sharedRecord:record} : null;
   }
   function sharedRecord(token) {
     return token?.cardKey ? token.sharedRecord ?? null : token && config(token)?.pinned === true ? config(token) : null;
@@ -172,7 +184,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   // A published card can be hidden locally without withdrawing it for other clients.
   // Keep the choice per user and per scene so a document refresh cannot reopen it.
   const closedMemory=new Set();
-  const closedCardKey=k=>localKey(k).replace(":collapsed:",":closed-card:")+":"+(activeScene()?.id??"no-scene");
+  const closedCardKey=k=>localKey(sharedLegacyKey(k)).replace(":collapsed:",":closed-card:")+":"+(activeScene()?.id??"no-scene");
   function locallyClosed(k){
     const id=closedCardKey(k);
     if(closedMemory.has(id))return true;
@@ -184,18 +196,20 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     try{if(value)prefSet(id,"1");else prefRemove(id);}catch{}
   }
   function openActorCard(id) {
-    const source = publishedSource(id) ?? personalSource(id);
-    if (!source) return;
-    if (personalSource(id) && !personalActorIds.has(id)) {personalActorIds.add(id);saveOpenActors();}
-    setCardClosed(source.cardKey,false);
-    const s = cards.get(source.cardKey);
-    if (s) setCollapsed(source.cardKey,false);
-    else {
-      saveCollapsed(source.cardKey,false);
-      addCard(source);
-    }
-    if(source.sharedRecord)focusSharedCard(source.cardKey);
+    const source=personalSource(id);
+    if(!source)return;
+    if(!personalActorIds.has(id)){personalActorIds.add(id);saveOpenActors();}
+    const k=source.cardKey;
+    if(cards.has(k))setCollapsed(k,false);
+    else {saveCollapsed(k,false);addCard(source);}
+    raiseWindow(cards.get(k)?.el);
     renderCardMenu();actorMenu();
+  }
+  function openSharedActorCard(id){
+    const source=publishedSource(id);if(!source)return;
+    const k=source.cardKey;setCardClosed(k,false);
+    if(!cards.has(k)){saveCollapsed(k,false);addCard(source);}
+    focusSharedCard(k);renderCardMenu();actorMenu();
   }
   function closeCard(k) {
     const s=cards.get(k);
@@ -209,6 +223,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   }
   function restoreCard(k){
     if(k.startsWith(personalKeyPrefix))return openActorCard(k.slice(personalKeyPrefix.length));
+    if(k.startsWith(sharedKeyPrefix))return openSharedActorCard(k.slice(sharedKeyPrefix.length));
     const t=sceneToken(k);if(!t?.actor||!config(t))return;
     setCardClosed(k,false);saveCollapsed(k,false);sync();
   }
@@ -219,25 +234,29 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     const search = menu.querySelector("input").value.trim().toLocaleLowerCase();
     const results = menu.querySelector("[data-actor-results]");
     results.replaceChildren();
-    const candidates = Array.from(new Set([...(game.actors?.contents??[]).map(a=>a.id),...Object.keys(sharedActors())]), id => publishedSource(id)??personalSource(id))
-      .filter(Boolean)
-      .sort((a,b) => Number(allowed(b.actor))-Number(allowed(a.actor)) ||
-        a.actor.name.localeCompare(b.actor.name));
-    for (const {actor} of candidates) {
-      if (!actor.name.toLocaleLowerCase().includes(search)) continue;
-      const button = document.createElement("button");
-      button.type = "button";
-      button.dataset.action = "open-actor";
-      button.dataset.actorId = actor.id;
-      const k=personalKeyPrefix+actor.id, opened=cards.has(k);
-      button.textContent = actor.name + (allowed(actor) ? "" : " · просмотр") + (opened?" · открыта":"");
-      button.title=opened?"Развернуть карточку":"Открыть карточку";
-      const row=document.createElement("div");row.className="fxc-card-menu-row";row.append(button);
-      if(opened){
-        const c=document.createElement("button");c.type="button";c.dataset.action="close-window";c.dataset.key=k;
-        c.textContent="× Закрыть";c.title="Закрыть только у себя";row.append(c);
+    const candidates=Array.from(new Set([...(game.actors?.contents??[]).map(a=>a.id),...Object.keys(sharedActors())]),
+      id=>personalSource(id)??publishedSource(id)).filter(Boolean)
+      .sort((a,b)=>Number(allowed(b.actor))-Number(allowed(a.actor))||a.actor.name.localeCompare(b.actor.name));
+    for(const {actor} of candidates){
+      if(!actor.name.toLocaleLowerCase().includes(search))continue;
+      const row=document.createElement("div");row.className="fxc-actor-choice";
+      const name=document.createElement("strong");name.textContent=actor.name+(allowed(actor)?"":" · просмотр");row.append(name);
+      const buttons=document.createElement("div");buttons.className="fxc-card-menu-row";
+      for(const [source,action,label] of [[personalSource(actor.id),"open-actor","Личная"],[publishedSource(actor.id),"open-shared-actor","На столе"]]){
+        if(!source)continue;
+        const k=source.cardKey,opened=cards.has(k),button=document.createElement("button");
+        button.type="button";button.dataset.action=action;button.dataset.actorId=actor.id;
+        button.textContent=label+(opened?" · открыта":"");button.title=opened?"Вывести окно вперёд":"Открыть карточку";
+        if(opened)button.classList.add("fxc-open-card-choice");
+        const group=document.createElement("div");group.className="fxc-card-choice-group";group.append(button);
+        if(opened){
+          const c=document.createElement("button");c.type="button";c.dataset.action="close-window";c.dataset.key=k;
+          c.textContent="×";c.title="Закрыть "+(action==="open-actor"?"личную карточку":"общую карточку")+" только у себя";
+          c.setAttribute("aria-label",c.title);group.append(c);
+        }
+        buttons.append(group);
       }
-      results.append(row);
+      row.append(buttons);results.append(row);
     }
     if (!results.childElementCount) results.textContent = search
       ? "Нет совпадений." : "Нет доступных листов. Мастер может дать доступ к листу.";
@@ -296,7 +315,9 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   };
 
   const sceneToken = k => k.startsWith(personalKeyPrefix)
-    ? publishedSource(k.slice(personalKeyPrefix.length)) ?? personalSource(k.slice(personalKeyPrefix.length))
+    ? personalSource(k.slice(personalKeyPrefix.length))
+    : k.startsWith(sharedKeyPrefix)
+      ? publishedSource(k.slice(sharedKeyPrefix.length))
     : globalThis.canvas?.ready
       ? canvas.tokens.placeables.find(t => key(t) === k && (game.user.isGM || !t.document.hidden))
       : null;
@@ -492,15 +513,19 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     state.el.classList.toggle("fxc-shared-card",state.shared);
     state.el.classList.toggle("fxc-viewer-card",state.shared&&!gm);
     const map=state.shared && state.cfg.anchor==="map";
+    const alreadyPublished=!!token.cardKey&&!state.shared&&!!publishedSource(a.id);
+    const personalCopy=state.shared && token.cardKey && canOpenSheet(a)
+      ? '<button type="button" data-action="open-personal-copy" title="Открыть отдельную личную карточку, не меняя общую">Личная</button>' : "";
+    const cardKind=token.cardKey ? (state.shared?"На столе":"Личная") : (state.shared?"На столе":"Токен");
     const pin = gm && activeScene() ? `<button type="button" data-action="share-card" aria-pressed="${state.shared}"
-      title="${state.shared ? "Открепить общую карточку" : "Закрепить у точки карты для всех"}">📌 ${state.shared ? "Общая" : "Закрепить"}</button>` : "";
+      title="${state.shared ? "Убрать общую карточку со стола" : alreadyPublished ? "Найти общую карточку" : "Закрепить общую карточку для всех"}">📌 ${state.shared ? "Открепить" : alreadyPublished ? "На столе" : "Закрепить"}</button>` : "";
     const anchor=gm && state.shared ? `<button type="button" data-action="card-anchor" title="${map?"Сохранить положение относительно экрана":"Закрепить в этой точке карты"}">${map?"К экрану":"К карте"}</button>` : "";
     const personalSize=state.shared && state.sharedSize && !state.collapsed
       ? '<button type="button" data-action="reset-shared-size" title="Вернуть исходный размер карточки только у себя" aria-label="Вернуть общий размер">↺</button>' : "";
     const header = `<header class="fxc-head" data-move="1" title="${state.shared ? (gm ? "Общая карточка: перетяни, чтобы изменить положение у всех" : "Закреплено мастером; двойной щелчок сворачивает у себя") : "Потяни за заголовок; двойной щелчок сворачивает или разворачивает карточку"}">
-      <strong title="${name}">${name}</strong>
+      <strong title="${name}">${name}<small class="fxc-card-kind">${cardKind}</small></strong>
       <button type="button" class="fxc-close-card" data-action="close-personal" title="Закрыть карточку только у себя" aria-label="Закрыть карточку">${state.collapsed?"×":"× Закрыть"}</button>
-      ${pin}${anchor}${personalSize}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
+      ${pin}${anchor}${personalSize}${personalCopy}${state.shared && !gm ? '<span aria-label="Общая карточка" title="Закреплено мастером">📌</span>' : ""}
       ${state.collapsed && a.system?.fatepoints && !state.chips.external ? `<span class="fxc-collapsed-fate" title="Очки судьбы">✦ ${fateCount(a.system.fatepoints)}</span>` : ""}
       ${state.collapsed ? "" : sheet}
       ${!state.collapsed && portraitOut && (!state.shared || gm) ? '<button type="button" data-portrait-return title="Вернуть портрет внутрь карточки">Вернуть портрет</button>' : ""}
@@ -1123,7 +1148,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         }
       }else if(s.cfg.anchor==="map")s.referenceZoom=s.cfg.mapScale;
       else s.referenceZoom=null;
-      s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=record.chips?normChips(record.chips):(game.user.isGM?chipsLoad(s.key):{...chipsDefault});
+      s.portrait=sharedPortrait(record.portrait||portraitDefault);s.chips=record.chips?normChips(record.chips):(game.user.isGM?chipsLoad(sharedLegacyKey(s.key)):{...chipsDefault});
     }else if(was){
       s.portrait=portraitLoad(s.key); s.chips=chipsLoad(s.key);
       s.cfg=t.cardKey?normalize():normalize(config(t));s.localCfg=readPersonalLayout(s.key);
@@ -1132,7 +1157,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   async function setSharedRecord(scene,t,record){
     if(!game.user.isGM || !scene || scene.id!==activeScene()?.id) return;
     if(t.cardKey){
-      const id=t.cardKey.slice(personalKeyPrefix.length);
+      const id=t.actor.id;
       const path=`flags.${NS}.${SHARED}`;
       if(!record) await scene.update({[`${path}.-=${id}`]:null});
       else await scene.update({[`${path}.${id}`]:record});
@@ -1156,10 +1181,16 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   async function toggleShared(s,t){
     const scene=activeScene();
     if(!game.user.isGM || !scene || s.sharedWrite || s.busy)return;
+    if(t.cardKey&&!s.shared&&publishedSource(t.actor.id)){openSharedActorCard(t.actor.id);return;}
     s.busy=true;
     try{
       if(s.shared){
-        // Keep the just-used visual configuration when withdrawing the shared card.
+        // Actor views are now independent. Unpublishing must never alter the personal window.
+        if(t.cardKey){
+          await setSharedRecord(scene,t,null);
+          sync();return;
+        }
+        // Keep the just-used visual configuration when withdrawing a legacy token card.
         const r=s.el.getBoundingClientRect();
         const layout=normalize({...viewLayout(s),anchor:"screen",x:r.left/Math.max(1,innerWidth),y:r.top/Math.max(1,innerHeight)});
         const {fx,fy,...basePortrait}=s.portrait;
@@ -1181,6 +1212,13 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         const cfg=normalize({...((s.localCfg??s.cfg)),x:bounds.left/Math.max(1,innerWidth),y:bounds.top/Math.max(1,innerHeight),...(pt?{...pt,mapScale:mapZoom()}:{anchor:"screen"})});
         if(!pt)ui.notifications.warn("Карта недоступна: карточка временно закреплена к экрану.");
         await setSharedRecord(scene,latest,{...cfg,pinned:true,portrait:sharedPortrait(s.portrait),chips:normChips(s.chips)});
+        if(latest.cardKey){
+          // Preserve the familiar pin action for the GM: replace this local view
+          // with the shared one, but keep the personal preferences for reopening.
+          const id=latest.actor.id,k=sharedKeyPrefix+id;
+          setCardClosed(k,false);saveCollapsed(k,false);
+          personalActorIds.delete(id);saveOpenActors();
+        }
       }
       sync();
     }catch(err){fail(err);}finally{s.busy=false;}
@@ -1537,6 +1575,7 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
       const a = liveToken?.actor;
       if (!a) return;
 
+      if(action==="open-personal-copy"){openActorCard(a.id);return;}
       if (action === "share-card") {await toggleShared(state,liveToken);return;}
       if (action === "card-anchor") {await toggleCardAnchor(state);return;}
       if (action.startsWith("chip-")) {await chipAction(state,action);return;}
@@ -1670,6 +1709,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
     if (!menu || menu.hidden) return;
     menu.replaceChildren();
     function row(name,k,closed,state){
+      const kind=k.startsWith(sharedKeyPrefix)||state?.shared?"На столе":k.startsWith(personalKeyPrefix)?"Личная":"Токен";
+      name=name+" · "+kind;
       const box=document.createElement("div");box.className="fxc-card-menu-row";
       const button=document.createElement("button");button.type="button";button.dataset.key=k;
       button.dataset.action=closed?"restore-window":"personal-card";
@@ -1697,13 +1738,16 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
   function sync() {
     const active = new Set();
 
-    for (const id of new Set([...personalActorIds,...Object.keys(sharedActors())])) {
-      const source = publishedSource(id) ?? (personalActorIds.has(id) ? personalSource(id) : null);
-      if (!source || (source.sharedRecord && locallyClosed(source.cardKey))) continue;
+    const sources=[
+      ...Array.from(personalActorIds,personalSource),
+      ...Object.keys(sharedActors()).map(publishedSource)
+    ].filter(Boolean);
+    for(const source of sources) {
+      if(source.sharedRecord && locallyClosed(source.cardKey))continue;
       active.add(source.cardKey);
-      if (!cards.has(source.cardKey)) addCard(source);
-      else if (!cards.get(source.cardKey).cardDrag && !cards.get(source.cardKey).preview) {
-        const s=cards.get(source.cardKey); loadCardRecord(s,source);render(s,source);position(s);
+      if(!cards.has(source.cardKey))addCard(source);
+      else if(!cards.get(source.cardKey).cardDrag&&!cards.get(source.cardKey).preview){
+        const s=cards.get(source.cardKey);loadCardRecord(s,source);render(s,source);position(s);
       }
     }
     if (globalThis.canvas?.ready) {
@@ -3069,8 +3113,8 @@ import {prefGet,prefSet,prefRemove} from "./personal-preferences.mjs";
         setMenu("fxc-card-menu",false);
         if (!actorPicker.hidden) { actorMenu(); actorPicker.querySelector("input").focus(); }
       }
-      if (a === "open-actor") {
-        openActorCard(control.dataset.actorId);
+      if (a === "open-actor" || a === "open-shared-actor") {
+        if(a==="open-actor")openActorCard(control.dataset.actorId);else openSharedActorCard(control.dataset.actorId);
         setMenu("fxc-actor-menu",false);
         d.querySelector('[data-action="card"]').focus();
       }
